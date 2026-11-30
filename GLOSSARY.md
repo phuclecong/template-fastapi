@@ -5,7 +5,7 @@ A single-tenant, authenticated dashboard: users manage a shared task board.
 ## Language
 
 **User**:
-A person with an account in the dashboard, identified by a unique, case-insensitive email. Each user holds exactly one Role.
+A person with an account in the dashboard, identified by a case-insensitive email that is unique among live Users. Each user holds exactly one Role.
 _Avoid_: Account, member record
 
 **Role**:
@@ -25,8 +25,16 @@ A unit of work on the shared board, with a title, an optional description, prior
 _Avoid_: Ticket, item, card
 
 **Assignee**:
-The user responsible for a task; may be unassigned. A non-administrator may update or delete only tasks assigned to them, and may change the assignee only on a task they already own.
+The user responsible for a task; may be unassigned. A non-administrator may update or delete only tasks assigned to them, and may change the assignee only on a task they already own. Distinct from the **Audit actor**, which records who changed a record.
 _Avoid_: Owner, handler
+
+**Audit actor**:
+The User recorded as a resource's creator, last updater, or deleter. Identified by a User id, it is distinct from the Assignee: assignment says who is responsible for a Task, while the Audit actor says who changed a User, Role, or Task. System-created and legacy resources have no Audit actor.
+_Avoid_: Author, editor, modifier
+
+**Deleted**:
+A resource removed from the workspace but retained in storage; it is unreadable and immutable through the API, and is excluded from lists, counts, and aggregates. A Deleted User cannot authenticate, a Deleted Role cannot be assigned, and a Deleted identifier — an email or Role title — becomes available for reuse.
+_Avoid_: Removed, archived, disabled, soft-disabled (suspension is distinct)
 
 **Task status**:
 A task's position in its lifecycle: `todo`, `in-progress`, `done`, or `blocked`. Moves `todo → in-progress → done`; `blocked` is set from `todo` or `in-progress` and clears back to the prior state. A task enters the board at `todo` (or `in-progress`/`blocked`), never `done`.

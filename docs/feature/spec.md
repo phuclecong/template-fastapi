@@ -130,9 +130,11 @@ Implement the **Template Dashboard API** as a FastAPI service that conforms exac
 ### Domain model
 
 - **Single tenant**: one shared workspace, no organization/team boundary.
-- **Role**: an assignable entity with a unique case-insensitive `title`, an optional `description`, and an `active|inactive` status. Two System Roles — Administrator and Member — are seeded with fixed ids, and cannot be deactivated or deleted. Only the Administrator System Role grants administration; custom Roles are assignment labels, not capability grants.
-- **User**: identified by a unique, case-insensitive email (lowercased), holding exactly one Role by identity. Lifecycle is register → role change → hard delete; no status/soft-disable.
-- **Task**: has `title` (required), optional `description`/`priority`/`dueDate`/`assigneeId`, a `status`, and `createdAt`/`updatedAt`. `assigneeId` may be `null` (unassigned).
+- **Role**: an assignable entity with a case-insensitive `title` that is unique among live Roles, an optional `description`, and an `active|inactive` status. Two System Roles — Administrator and Member — are seeded with fixed ids, and cannot be deactivated or deleted. Only the Administrator System Role grants administration; custom Roles are assignment labels, not capability grants.
+- **User**: identified by a case-insensitive email (lowercased) that is unique among live Users, holding exactly one Role by identity. Lifecycle is register → role change → delete (Deleted); there is no account status or soft-disable. A Deleted User's email can be registered again as a new, unrelated User.
+- **Task**: has `title` (required), optional `description`/`priority`/`dueDate`/`assigneeId`, a `status`, and the audit fields `createdAt`/`updatedAt`/`createdBy`/`updatedBy`. `assigneeId` may be `null` (unassigned).
+- **Audit fields**: every User, Role, and Task records `createdAt`, `updatedAt`, `createdBy`, and `updatedBy`, where the actor fields are the User ids of the **Audit actor** (creator and last writer). They are server-managed — never accepted from request bodies and ignored if supplied — and are last-writer snapshots written as one atomic timestamp/actor pair, not a change history. Seeded and legacy rows have a null Audit actor. Session is deliberately excluded and keeps its own `createdAt`/`expiresAt`/`revokedAt`.
+- **Deleted**: deletion is soft. A Deleted User, Role, or Task is removed from the workspace but retained in storage indefinitely: it is unreadable and immutable through the API, excluded from lists, `x-total-count`, dashboard aggregates, and bulk operations, and treated as nonexistent (404 for resources, 401 for identities). Uniqueness applies to live rows only, so a Deleted User's email and a Deleted Role's title become reusable.
 - **Ownership = assignment**: a non-administrator may update or delete only tasks assigned to them, and may change the assignee only on a task they already own (no self-assignment of others' tasks). Administrators may act on any task.
 - **Status machine** (from decisions, not a code prototype):
 
@@ -148,13 +150,14 @@ never born done (reject status=done on create)
 ### Authorization rules
 
 - Self-registration always assigns the Member System Role; the first administrator is seeded via an env var (e.g. `ADMIN_EMAIL`) with the Administrator System Role, not by "first user is administrator".
-- `PATCH /users/{id}/role` and `DELETE /users/{id}` are administrator-only. Role assignment accepts an existing, active Role; unknown or inactive Roles are rejected with 400.
+- `PATCH /users/{id}/role` and `DELETE /users/{id}` are administrator-only. Role assignment accepts an existing, active, live Role; unknown, inactive, or Deleted Roles are rejected with 400.
 - Role create, update, delete, and bulk operations are administrator-only; role list/read is available to any authenticated user.
-- Demoting or deleting the last Administrator is blocked; an administrator cannot delete their own account.
-- `GET /users` and `GET /users/me` are available to any authenticated user.
-- Task mutation (update/delete) is allowed for the assignee, or any Administrator; otherwise 403.
-- Deleting a user sets their tasks' `assigneeId` to `null`.
-- System Roles cannot be deactivated or deleted; a Role held by a User cannot be deleted.
+- Demoting or deleting the last live Administrator is blocked; a Deleted administrator no longer counts. An administrator cannot delete their own account.
+- `GET /users` and `GET /users/me` are available to any authenticated user; `/users/me` returns 401 once the User is Deleted.
+- Task mutation (update/delete) is allowed for the assignee, or any Administrator; otherwise 403. A Deleted Task returns 404 and cannot be read or mutated.
+- Deleting a user soft-deletes the account, revokes all of its active sessions, and sets its tasks' `assigneeId` to `null` (including already-Deleted tasks); the tasks themselves are not deleted.
+- System Roles cannot be deactivated or deleted; a Role held by a live User cannot be deleted, while a Role held only by Deleted Users can be.
+- Every list, count, dashboard aggregate, assignee check, and bulk operation considers live rows only: Deleted Users, Roles, and Tasks are excluded, and a Deleted id in a bulk request reports `not_found`.
 
 ### Auth & session model
 
@@ -163,7 +166,9 @@ never born done (reject status=done on create)
 - `POST /auth/refresh` returns a new `accessToken`, a new `refreshToken`, and the current `user`.
 - `POST /auth/logout` revokes the session identified by the access token's session identifier.
 - Password change revokes every other session but keeps the current one.
-- Email normalization: lowercase + trim before uniqueness check; duplicate → 409.
+- Deleting a User revokes every active session; a Deleted User's access token, login, refresh, and event stream are rejected with 401.
+- Login, refresh, and logout write only Session rows and leave the User's audit fields untouched; a role change or password change advances them.
+- Email normalization: lowercase + trim before uniqueness check; duplicate among live Users → 409, while a Deleted User's email can be registered again as a new identity.
 
 ## Testing Decisions
 
@@ -178,10 +183,14 @@ never born done (reject status=done on create)
 The following are deferred (tracked as separate GitHub issues, not part of this spec):
 
 - Permission/ACL system or per-role capability grants — custom Roles are assignment labels; only the Administrator System Role grants administration.
+- Restore/undelete, trash views, and an `includeDeleted` query parameter — Deleted rows can only be recovered out of band.
+- Purge, retention windows, and hard-deletion/erasure jobs — Deleted rows are retained indefinitely.
+- A full audit/change-history log, per-field diffs, or an audit trail beyond last-writer snapshots.
+- Audit columns on Sessions — Session keeps its own `createdAt`/`expiresAt`/`revokedAt`.
 - Settings module (user preferences, theme, language).
 - Password reset / forgot-password.
 - Profile management beyond `GET /users/me` (e.g. updating one's own name/email).
-- Account status / soft-disable ("suspended").
+- Account status / suspension ("soft-disable"), which is distinct from Deleted.
 - Search suggestions/autocomplete beyond the `q` substring filter.
 - Third-party integrations (payment, shipping, marketing).
 - Bulk delete for tasks.
@@ -191,4 +200,4 @@ The following are deferred (tracked as separate GitHub issues, not part of this 
 
 - The contract already lives in `docs/openapi.yaml`; a test asserts every contract path/method/operationId exists in the app's generated OpenAPI, catching unimplemented endpoints without a brittle schema diff.
 - The domain vocabulary is defined in `GLOSSARY.md`; use those terms (e.g. "assignee", not "owner"/"handler") in code, tests, and issue titles.
-- Three current ADRs apply: single-tenant workspace (0001), stateful refresh-token sessions (0002), and configurable roles with two System Roles (0004, superseding 0003) — the implementation must not quietly deviate from them.
+- Four current ADRs apply: single-tenant workspace (0001), stateful refresh-token sessions (0002), configurable roles with two System Roles (0004, superseding 0003), and soft delete with audit columns (0005) — the implementation must not quietly deviate from them.

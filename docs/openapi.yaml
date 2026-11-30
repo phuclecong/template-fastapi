@@ -243,7 +243,8 @@ paths:
       description: >-
         Changes the Role held by a live User; a Deleted User returns 404.
         Assigns a live, active Role: a Deleted Role cannot be assigned and is
-        rejected with 400. Demoting the last Administrator is forbidden.
+        rejected with 400. Demoting the last live Administrator is forbidden. The
+        change records the acting administrator as the User's last updater.
       parameters:
         - name: id
           in: path
@@ -280,11 +281,11 @@ paths:
       description: >-
         Soft-deletes a live User. The account disappears from user reads and
         counts, all of its active sessions are revoked, and its Tasks are
-        unassigned (not deleted). The Deleted User's access token, login, and
-        refresh return 401; GET, PATCH, and repeated DELETE on the User return
-        404. An admin cannot delete their own account or the last live
-        Administrator. The Deleted email can be registered again as a new
-        identity.
+        unassigned (not deleted). The Deleted User's access token, login, refresh,
+        and event stream return 401, and a repeated DELETE returns 404. An admin
+        cannot delete their own account or the last live Administrator. The
+        Deleted email can be registered again as a new identity. The audit fields
+        are server-managed and ignored if supplied.
       parameters:
         - name: id
           in: path
@@ -406,6 +407,10 @@ paths:
       tags: [tasks]
       operationId: createTask
       summary: Create a task
+      description: >-
+        Creates a Task assigned to a live User and records the authenticated
+        caller as its Audit actor. A Deleted assignee is rejected with 400. The
+        audit fields are server-managed and ignored if supplied.
       requestBody:
         required: true
         content:
@@ -429,6 +434,10 @@ paths:
       tags: [tasks]
       operationId: bulkUpdateTasks
       summary: Update several tasks at once (members may only update their own tasks)
+      description: >-
+        Applies the supplied fields to each live Task and advances its last-writer
+        audit pair. Ids that are missing or Deleted are reported as `not_found`. A
+        Deleted assignee is rejected with 400.
       requestBody:
         required: true
         content:
@@ -607,7 +616,9 @@ paths:
           description: List of roles.
           headers:
             x-total-count:
-              description: Total number of roles matching the filters before pagination.
+              description: >-
+                Total number of live roles matching the filters before
+                pagination. Deleted Roles are excluded.
               schema:
                 type: integer
           content:
@@ -624,6 +635,11 @@ paths:
       tags: [roles]
       operationId: createRole
       summary: Create a role (administrators only)
+      description: >-
+        Creates a Role with a title that is unique case-insensitively among live
+        Roles; creating a Role with a Deleted Role's title succeeds, while a live
+        duplicate returns 409. The audit fields are server-managed and ignored if
+        supplied.
       requestBody:
         required: true
         content:
@@ -801,6 +817,9 @@ paths:
       tags: [dashboard]
       operationId: getDashboardSummary
       summary: Get the Task summary the Dashboard renders
+      description: >-
+        Aggregates live Tasks only; Deleted Tasks are excluded from every total,
+        distribution, and bucket.
       responses:
         "200":
           description: The aggregate Task counts for the authenticated Dashboard.
@@ -816,6 +835,10 @@ paths:
       tags: [password]
       operationId: updatePassword
       summary: Update the authenticated user's password
+      description: >-
+        Rejects a wrong current password with 400 and revokes every other session.
+        The authenticated User is recorded as its own last updater; login, refresh,
+        and logout do not change the User's audit fields.
       requestBody:
         required: true
         content:
@@ -851,25 +874,31 @@ components:
         createdAt:
           type: string
           format: date-time
+          description: When the Role was created; server-managed.
         updatedAt:
           type: string
           format: date-time
+          description: When the Role was last changed; server-managed.
         createdBy:
           type: string
           nullable: true
           description: >-
-            User id of the Audit actor; server-managed and ignored if supplied.
-            Null for system-created rows such as seeded System Roles.
+            User id of the Audit actor who created the Role; server-managed and
+            ignored if supplied. Null for system-created rows such as seeded
+            System Roles.
         updatedBy:
           type: string
           nullable: true
           description: >-
-            User id of the Audit actor; server-managed and ignored if supplied.
-            Null for system-created rows such as seeded System Roles.
+            User id of the Audit actor who last changed the Role; server-managed
+            and ignored if supplied. Null for system-created rows such as seeded
+            System Roles.
     RoleCreateRequest:
       type: object
       required: [title]
-      description: "`status` defaults to `active`."
+      description: >-
+        `status` defaults to `active`. `createdAt`, `updatedAt`, `createdBy`, and
+        `updatedBy` are server-managed and ignored if supplied.
       properties:
         title:
           type: string
@@ -888,8 +917,8 @@ components:
     RoleUpdateRequest:
       type: object
       description: >-
-        Only the supplied fields change. `id`, `createdAt`, and `updatedAt` are
-        server-managed and cannot be set.
+        Only the supplied fields change. `id`, `createdAt`, `updatedAt`,
+        `createdBy`, and `updatedBy` are server-managed and cannot be set.
       properties:
         title:
           type: string
@@ -1167,8 +1196,8 @@ components:
         roleId:
           type: string
           description: >-
-            The identity of an existing, active Role to assign. Unknown or
-            inactive Roles are rejected with 400.
+            The identity of an existing, active, live Role to assign. Unknown,
+            inactive, or Deleted Roles are rejected with 400.
     Task:
       type: object
       required: [id, title, status, createdAt, updatedAt, createdBy, updatedBy]
@@ -1199,24 +1228,29 @@ components:
         createdAt:
           type: string
           format: date-time
+          description: When the Task was created; server-managed.
         updatedAt:
           type: string
           format: date-time
+          description: When the Task was last changed; server-managed.
         createdBy:
           type: string
           nullable: true
           description: >-
-            User id of the Audit actor who created the task; server-managed and
-            ignored if supplied. Null only for system-created rows.
+            User id of the Audit actor who created the Task; server-managed and
+            ignored if supplied. Null for system-created rows.
         updatedBy:
           type: string
           nullable: true
           description: >-
-            User id of the Audit actor who last updated the task; server-managed
-            and ignored if supplied. Null only for system-created rows.
+            User id of the Audit actor who last changed the Task; server-managed
+            and ignored if supplied. Null for system-created rows.
     TaskCreateRequest:
       type: object
       required: [title]
+      description: >-
+        `createdAt`, `updatedAt`, `createdBy`, and `updatedBy` are server-managed
+        and ignored if supplied.
       properties:
         title:
           type: string
@@ -1240,6 +1274,9 @@ components:
             ISO 8601 date-time instant. Date-only values are rejected.
     TaskUpdateRequest:
       type: object
+      description: >-
+        Only the supplied fields change. `id`, `createdAt`, `updatedAt`,
+        `createdBy`, and `updatedBy` are server-managed and cannot be set.
       properties:
         title:
           type: string
