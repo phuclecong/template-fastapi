@@ -456,6 +456,144 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /tasks/import:
+    post:
+      tags: [tasks]
+      operationId: importTasks
+      summary: Preview or apply a Task CSV import (administrators only)
+      description: >-
+        Classifies parsed CSV rows as create, update, or invalid. With
+        `dryRun: true` it returns only the plan and writes nothing; otherwise
+        valid rows are written in file order in a single transaction and
+        per-row results are returned. Per-row validation failures are reported
+        and do not discard the valid rows. Rows with a known id update that
+        Task, rows with an empty or omitted id create one, and an unknown id is
+        a Row failure. Only columns present in a row are written. Limits are
+        5,000 rows and 5 MB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskImportRequest"
+      responses:
+        "200":
+          description: >-
+            The Import preview plan for a dry run, or the per-row results of
+            an apply.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TaskImportPreviewResponse"
+                  - $ref: "#/components/schemas/TaskImportApplyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /tasks/export:
+    get:
+      tags: [tasks]
+      operationId: exportTasks
+      summary: Export the filtered task view as CSV
+      description: >-
+        Returns every live Task matching the same filters and sort as the Task
+        list, as a UTF-8 CSV attachment named `tasks.csv`. The header row is
+        `id,title,description,status,priority,assignee,dueDate`; the assignee is
+        the live User's email, or an empty cell when the Task is unassigned or
+        points at a missing or Deleted User. `_start` and `_end` are not
+        accepted: the whole filtered view is exported. The CSV uses RFC 4180
+        minimal quoting and CRLF line endings. The response carries
+        `Content-Disposition: attachment; filename="tasks.csv"` and no
+        `x-total-count` header; zero matching Tasks yields a header-only file.
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive substring match on the title.
+        - name: status
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/Status"
+          description: Repeat the parameter to match any of several statuses (OR).
+        - name: priority
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [low, medium, high]
+          description: Repeat the parameter to match any of several priorities (OR).
+        - name: assigneeId
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          description: >-
+            Repeat the parameter to match tasks assigned to any of several
+            users (OR). The literal "unassigned" matches tasks with no
+            assignee and can be combined with user ids.
+        - name: dueDate_gte
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: >-
+            Inclusive lower bound on the due date as an ISO 8601 date-time.
+            Date-only values are rejected.
+        - name: dueDate_lte
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: >-
+            Inclusive upper bound on the due date as an ISO 8601 date-time.
+            Date-only values are rejected.
+        - name: _sort
+          in: query
+          schema:
+            type: string
+          description: "Field to sort by: `title`, `status`, `priority`, or `dueDate`. Defaults to `title`."
+        - name: _order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+          description: "Sort direction. Defaults to `asc`."
+      responses:
+        "200":
+          description: >-
+            CSV of every live Task matching the filters, including a header row.
+            Sent as `Content-Disposition: attachment; filename="tasks.csv"`.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          description: >-
+            Filter validation mirrors the Task list: an unknown `_sort` field
+            or assignee id is a 400, while an invalid `status`, `priority`,
+            `_order`, or a date-only due-date bound is a 422.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /tasks/{id}:
     get:
       tags: [tasks]
@@ -1345,6 +1483,135 @@ components:
           type: string
         reason:
           type: string
+    TaskImportRequest:
+      type: object
+      required: [dryRun, rows]
+      properties:
+        dryRun:
+          type: boolean
+          description: When true, classify the rows and return the plan without writing.
+        rows:
+          type: array
+          maxItems: 5000
+          description: >-
+            Parsed CSV rows. Each row carries its 1-based line number and only
+            the columns present in the header.
+          items:
+            $ref: "#/components/schemas/TaskImportRow"
+    TaskImportRow:
+      type: object
+      required: [line]
+      properties:
+        line:
+          type: integer
+          minimum: 1
+          description: The row's 1-based line in the CSV file.
+        id:
+          type: string
+          description: >-
+            An empty or omitted id creates a Task; a known id updates it; an
+            unknown id is a Row failure. Duplicate ids make every occurrence
+            invalid.
+        title:
+          type: string
+          description: Required and non-empty; an empty title is a Row failure.
+        description:
+          type: string
+          description: An empty cell clears the field.
+        status:
+          type: string
+          description: >-
+            An exact lowercase Status. An empty cell takes `todo` on a create
+            but is a Row failure on an update.
+        priority:
+          type: string
+          description: An exact lowercase Priority; an empty cell clears it.
+        assignee:
+          type: string
+          description: >-
+            The Assignee's email; an unknown email is a Row failure and an
+            empty cell means unassigned.
+        dueDate:
+          type: string
+          description: >-
+            An ISO 8601 date-time with `Z` or an offset; an empty cell clears
+            it.
+    TaskImportPreviewResponse:
+      type: object
+      required: [plan, summary]
+      properties:
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskImportPlanEntry"
+        summary:
+          $ref: "#/components/schemas/TaskImportPreviewSummary"
+    TaskImportPlanEntry:
+      type: object
+      required: [line, action]
+      properties:
+        line:
+          type: integer
+        action:
+          type: string
+          enum: [create, update, invalid]
+        id:
+          type: string
+          description: The target Task id for an update.
+        reason:
+          type: string
+          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          description: >-
+            The stable seven-token reason vocabulary; present only for invalid
+            entries.
+    TaskImportPreviewSummary:
+      type: object
+      required: [create, update, invalid]
+      properties:
+        create:
+          type: integer
+        update:
+          type: integer
+        invalid:
+          type: integer
+    TaskImportApplyResponse:
+      type: object
+      required: [results, summary]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskImportResultEntry"
+        summary:
+          $ref: "#/components/schemas/TaskImportApplySummary"
+    TaskImportResultEntry:
+      type: object
+      required: [line, status]
+      properties:
+        line:
+          type: integer
+        status:
+          type: string
+          enum: [created, updated, failed]
+        id:
+          type: string
+          description: The Task id for a created or updated row.
+        reason:
+          type: string
+          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          description: >-
+            The stable seven-token reason vocabulary; present only for failed
+            entries.
+    TaskImportApplySummary:
+      type: object
+      required: [created, updated, failed]
+      properties:
+        created:
+          type: integer
+        updated:
+          type: integer
+        failed:
+          type: integer
     PasswordUpdateRequest:
       type: object
       required: [currentPassword, newPassword]

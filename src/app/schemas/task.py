@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
+from typing import Literal
 
 from pydantic import (
     AwareDatetime,
@@ -108,3 +110,83 @@ class TaskBulkUpdateResponse(BaseModel):
 
     updated: int
     failed: list[BulkFailure]
+
+
+class ImportReason(StrEnum):
+    """The stable reason vocabulary for an invalid or failed import row (spec #45)."""
+
+    DUPLICATE_ID = "duplicate_id"
+    NOT_FOUND = "not_found"
+    INVALID_TITLE = "invalid_title"
+    INVALID_STATUS = "invalid_status"
+    INVALID_PRIORITY = "invalid_priority"
+    UNKNOWN_ASSIGNEE = "unknown_assignee"
+    INVALID_DUE_DATE = "invalid_due_date"
+
+
+class TaskImportRow(BaseModel):
+    """One parsed CSV row; only the columns present in the header are set."""
+
+    line: int = Field(ge=1)
+    id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    status: str | None = None
+    priority: str | None = None
+    assignee: str | None = None
+    due_date: str | None = Field(default=None, validation_alias="dueDate")
+
+
+class TaskImportRequest(BaseModel):
+    """Body of POST /tasks/import: the parsed rows plus whether to apply them."""
+
+    dry_run: bool = Field(validation_alias="dryRun")
+    rows: list[TaskImportRow] = Field(max_length=5000)
+
+
+class TaskImportPlanEntry(BaseModel):
+    """A dry-run classification for one row."""
+
+    line: int
+    action: Literal["create", "update", "invalid"]
+    id: str | None = None
+    reason: ImportReason | None = None
+
+
+class TaskImportPreviewSummary(BaseModel):
+    """How many rows a dry run would create, update, or reject."""
+
+    create: int
+    update: int
+    invalid: int
+
+
+class TaskImportPreviewResponse(BaseModel):
+    """Result of a dry-run import: the per-row plan and its counts."""
+
+    plan: list[TaskImportPlanEntry]
+    summary: TaskImportPreviewSummary
+
+
+class TaskImportResultEntry(BaseModel):
+    """The outcome of applying one row."""
+
+    line: int
+    status: Literal["created", "updated", "failed"]
+    id: str | None = None
+    reason: ImportReason | None = None
+
+
+class TaskImportApplySummary(BaseModel):
+    """How many rows an apply created, updated, or failed."""
+
+    created: int
+    updated: int
+    failed: int
+
+
+class TaskImportApplyResponse(BaseModel):
+    """Result of an applied import: per-row results and their counts."""
+
+    results: list[TaskImportResultEntry]
+    summary: TaskImportApplySummary
