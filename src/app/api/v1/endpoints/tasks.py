@@ -10,6 +10,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_user
+from app.core.audit import stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.events import publish_task_event
@@ -195,7 +196,7 @@ async def list_tasks(
 async def create_task(
     payload: TaskCreateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> Task:
     """Create a task (never ``done`` at birth)."""
     if payload.status == Status.DONE:
@@ -214,6 +215,7 @@ async def create_task(
         assignee_id=payload.assignee_id,
         due_date=to_utc(payload.due_date),
     )
+    stamp_creation(task, current_user.id)
     db.add(task)
     await db.flush()
     # Commit before publishing so a connected client that refetches on the event
@@ -272,6 +274,7 @@ async def bulk_update_tasks(
                 task.assignee_id = payload.assignee_id
             if "due_date" in payload.model_fields_set:
                 task.due_date = to_utc(payload.due_date)
+            touch(task, current_user.id)
         except ProblemDetailError as exc:
             failed.append(BulkFailure(id=task.id, reason=exc.detail))
             continue
@@ -323,6 +326,8 @@ async def update_task(
         task.assignee_id = payload.assignee_id
     if "status" in fields and payload.status is not None:
         _apply_status_transition(task, payload.status)
+    if fields:
+        touch(task, current_user.id)
 
     await db.flush()
     await db.commit()
