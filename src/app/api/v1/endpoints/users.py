@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_admin, get_current_user
-from app.core.audit import touch
+from app.core.audit import get_live, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
@@ -104,7 +104,7 @@ async def update_user_role(
     if target is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _USER_NOT_FOUND_DETAIL)
 
-    new_role = await db.get(Role, payload.role_id)
+    new_role = await get_live(db, Role, payload.role_id)
     if new_role is None or new_role.status != RoleStatus.ACTIVE.value:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_ROLE_DETAIL)
 
