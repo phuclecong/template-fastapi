@@ -3,15 +3,19 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.time import ensure_utc
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIOUS_HEAD = "577673d76c9f"
+# Head immediately before the audit/soft-delete schema foundation.
+SOFT_DELETE_PARENT = "8d6f4c2a1b90"
 
 
 def _config(db_path: Path) -> Config:
@@ -206,3 +210,199 @@ def test_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> None:
     assert "roles" not in tables
     assert "role_id" not in user_columns
     assert "role" in user_columns
+
+
+def _seed_pre_soft_delete_user(db_path: Path) -> None:
+    """Insert a user row created before the audit/soft-delete columns existed."""
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users "
+                    "(id, name, email, hashed_password, role_id, created_at) "
+                    "VALUES ('user-legacy', 'Legacy', 'legacy@example.com', 'hash', "
+                    "'rol_member', '2025-05-01 12:34:56.000000')"
+                )
+            )
+    finally:
+        engine.dispose()
+
+
+def _index_sql(connection: sa.Connection, name: str) -> str:
+    """Return the stored ``CREATE INDEX`` statement for ``name``."""
+    row = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = :name"),
+        {"name": name},
+    ).one()
+    return str(row[0])
+
+
+def _insert_user(
+    connection: sa.Connection, user_id: str, email: str, deleted_at: str | None = None
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO users "
+            "(id, name, email, hashed_password, role_id, created_at, updated_at, deleted_at) "
+            "VALUES (:id, 'Someone', :email, 'hash', 'rol_member', "
+            "'2025-01-01 00:00:00.000000', '2025-01-01 00:00:00.000000', :deleted_at)"
+        ),
+        {"id": user_id, "email": email, "deleted_at": deleted_at},
+    )
+
+
+def _insert_role(
+    connection: sa.Connection, role_id: str, title: str, deleted_at: str | None = None
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO roles "
+            "(id, title, description, status, created_at, updated_at, deleted_at) "
+            "VALUES (:id, :title, NULL, 'active', "
+            "'2025-01-01 00:00:00.000000', '2025-01-01 00:00:00.000000', :deleted_at)"
+        ),
+        {"id": role_id, "title": title, "deleted_at": deleted_at},
+    )
+
+
+def test_migration_adds_audit_and_soft_delete_columns(tmp_path: Path) -> None:
+    db_path = tmp_path / "audit.db"
+    config = _config(db_path)
+
+    command.upgrade(config, SOFT_DELETE_PARENT)
+    _seed_pre_soft_delete_user(db_path)
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as connection:
+            inspector = inspect(connection)
+            columns = {
+                table: {column["name"]: column for column in inspector.get_columns(table)}
+                for table in ("users", "roles", "tasks", "sessions")
+            }
+            foreign_keys = {
+                table: inspector.get_foreign_keys(table) for table in ("users", "roles", "tasks")
+            }
+            users = sa.Table("users", sa.MetaData(), autoload_with=connection)
+            legacy = connection.execute(
+                sa.select(
+                    users.c.created_at,
+                    users.c.updated_at,
+                    users.c.created_by,
+                    users.c.updated_by,
+                    users.c.deleted_at,
+                    users.c.deleted_by,
+                ).where(users.c.id == "user-legacy")
+            ).one()
+    finally:
+        engine.dispose()
+
+    audit_columns = {"created_at", "updated_at", "created_by", "updated_by"}
+    soft_delete_columns = {"deleted_at", "deleted_by"}
+    for table in ("users", "roles", "tasks"):
+        assert audit_columns | soft_delete_columns <= set(columns[table])
+        for optional in ("created_by", "updated_by", "deleted_at", "deleted_by"):
+            assert columns[table][optional]["nullable"] is True
+        for required in ("created_at", "updated_at"):
+            assert columns[table][required]["nullable"] is False
+
+        actor_fks = {
+            fk["constrained_columns"][0]: fk
+            for fk in foreign_keys[table]
+            if fk["constrained_columns"][0] in {"created_by", "updated_by", "deleted_by"}
+        }
+        assert set(actor_fks) == {"created_by", "updated_by", "deleted_by"}
+        for fk in actor_fks.values():
+            assert fk["referred_table"] == "users"
+            assert fk["options"].get("ondelete") == "SET NULL"
+
+    # Session keeps its purpose-built created_at/expires_at/revoked_at; it gains no
+    # audit pair and no soft-delete columns.
+    session_columns = set(columns["sessions"])
+    session_forbidden = {
+        "updated_at",
+        "created_by",
+        "updated_by",
+        "deleted_at",
+        "deleted_by",
+    }
+    assert not session_forbidden & session_columns
+
+    # The legacy row gets updated_at backfilled from created_at and null actors.
+    assert legacy.updated_at is not None
+    assert ensure_utc(legacy.updated_at) == ensure_utc(legacy.created_at)
+    assert legacy.created_by is None
+    assert legacy.updated_by is None
+    assert legacy.deleted_at is None
+    assert legacy.deleted_by is None
+
+
+def test_migration_creates_partial_unique_indexes(tmp_path: Path) -> None:
+    db_path = tmp_path / "partial.db"
+    config = _config(db_path)
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as connection:
+            users_sql = _index_sql(connection, "ix_users_email")
+            roles_sql = _index_sql(connection, "ix_roles_title_lower")
+
+        # A deleted row stops reserving the identifier while live duplicates still clash.
+        with engine.begin() as connection:
+            _insert_user(connection, "user-live", "shared@example.com")
+            _insert_user(
+                connection, "user-deleted", "shared@example.com", "2025-02-01 00:00:00.000000"
+            )
+            _insert_role(connection, "rol_live", "Editor")
+            _insert_role(connection, "rol_deleted", "editor", "2025-02-01 00:00:00.000000")
+
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            _insert_user(connection, "user-dup", "shared@example.com")
+
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            _insert_role(connection, "rol_dup", "EDITOR")
+    finally:
+        engine.dispose()
+
+    assert "unique" in users_sql.lower()
+    assert "where" in users_sql.lower()
+    assert "deleted_at is null" in users_sql.lower()
+    assert "unique" in roles_sql.lower()
+    assert "where" in roles_sql.lower()
+    assert "deleted_at is null" in roles_sql.lower()
+
+
+def test_migration_downgrade_restores_global_uniqueness_and_drops_columns(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "partial-downgrade.db"
+    config = _config(db_path)
+
+    command.upgrade(config, "head")
+    command.downgrade(config, SOFT_DELETE_PARENT)
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as connection:
+            inspector = inspect(connection)
+            added_columns = {"created_by", "updated_by", "deleted_at", "deleted_by"}
+            for table in ("users", "roles", "tasks"):
+                assert not added_columns & {
+                    column["name"] for column in inspector.get_columns(table)
+                }
+            user_columns = {column["name"] for column in inspector.get_columns("users")}
+            assert "updated_at" not in user_columns
+            users_sql = _index_sql(connection, "ix_users_email")
+            roles_sql = _index_sql(connection, "ix_roles_title_lower")
+
+        # Global uniqueness is back: neither index is partial.
+        assert "unique" in users_sql.lower()
+        assert "where" not in users_sql.lower()
+        assert "unique" in roles_sql.lower()
+        assert "where" not in roles_sql.lower()
+    finally:
+        engine.dispose()
