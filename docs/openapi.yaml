@@ -584,10 +584,9 @@ paths:
                 type: string
         "400":
           description: >-
-            The request body is invalid. Filter validation mirrors the Task
-            list: an unknown `_sort` field or assignee id is a 400, while an
-            invalid `status`, `priority`, `_order`, or a date-only due-date
-            bound is a 422.
+            Filter validation mirrors the Task list: an unknown `_sort` field
+            or assignee id is a 400, while an invalid `status`, `priority`,
+            `_order`, or a date-only due-date bound is a 422.
           content:
             application/json:
               schema:
