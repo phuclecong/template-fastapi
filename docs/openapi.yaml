@@ -223,6 +223,9 @@ paths:
       tags: [users]
       operationId: updateUserRole
       summary: Change a user's role (admin only)
+      description: >-
+        Assigns a live, active Role. A Deleted Role cannot be assigned and is
+        rejected with 400. Demoting the last Administrator is forbidden.
       parameters:
         - name: id
           in: path
@@ -491,6 +494,9 @@ paths:
       tags: [roles]
       operationId: listRoles
       summary: List all roles
+      description: >-
+        Lists live roles only. Deleted Roles are excluded from the list and from
+        `x-total-count`.
       parameters:
         - name: title_like
           in: query
@@ -608,7 +614,8 @@ paths:
       description: >-
         Partial update of `description` and/or `status` on several roles. Titles
         cannot be bulk edited because they are unique. Per-id failures are
-        reported in the response. System Roles cannot be set to `inactive`.
+        reported in the response. System Roles cannot be set to `inactive`. Ids
+        that are missing or Deleted are reported as `not_found`.
       requestBody:
         required: true
         content:
@@ -635,8 +642,10 @@ paths:
       operationId: bulkDeleteRoles
       summary: Delete several roles at once (administrators only)
       description: >-
-        Deletes several roles. Per-id failures are reported in the response.
-        System Roles and roles held by a User cannot be deleted.
+        Soft-deletes several roles. Per-id failures are reported in the response.
+        Ids that are missing or Deleted are reported as `not_found`. System Roles
+        and roles held by a live User cannot be deleted; a Role held only by
+        Deleted users can be deleted.
       requestBody:
         required: true
         content:
@@ -662,6 +671,7 @@ paths:
       tags: [roles]
       operationId: getRole
       summary: Get a role by id
+      description: Returns a Deleted Role as 404, just like an id that never existed.
       parameters:
         - name: id
           in: path
@@ -686,7 +696,9 @@ paths:
       description: >-
         Only the supplied fields change. `id` and `createdAt` are immutable, and
         server-managed timestamps cannot be set by the client. A System Role
-        cannot be set to `inactive`.
+        cannot be set to `inactive`. A Deleted Role is not found (404). The
+        title must be unique among live roles, so a Deleted Role's title can be
+        reused.
       parameters:
         - name: id
           in: path
@@ -721,7 +733,11 @@ paths:
       operationId: deleteRole
       summary: Delete a role (administrators only)
       description: >-
-        A System Role or a Role held by a User cannot be deleted.
+        Soft-deletes the Role and returns 204; the Role then returns 404 and is
+        excluded from lists and totals. An already-Deleted Role is 404. A System
+        Role, or a Role held by a live User, cannot be deleted (409); a Role held
+        only by Deleted users can be deleted. A Deleted Role's title becomes
+        available for reuse.
       parameters:
         - name: id
           in: path
@@ -819,7 +835,9 @@ components:
           type: string
           minLength: 1
           maxLength: 100
-          description: Trimmed before storage; must be unique case-insensitively.
+          description: >-
+            Trimmed before storage; must be unique case-insensitively among live
+            roles. A Deleted Role's title can be reused.
         description:
           type: string
           maxLength: 500
@@ -837,7 +855,9 @@ components:
           type: string
           minLength: 1
           maxLength: 100
-          description: Trimmed before storage; must be unique case-insensitively.
+          description: >-
+            Trimmed before storage; must be unique case-insensitively among live
+            roles. A Deleted Role's title can be reused.
         description:
           type: string
           maxLength: 500
