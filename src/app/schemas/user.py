@@ -39,6 +39,9 @@ class User(BaseModel):
     role_id: str = Field(serialization_alias="roleId")
     role: RoleSummary
     created_at: datetime = Field(serialization_alias="createdAt")
+    updated_at: datetime = Field(serialization_alias="updatedAt")
+    created_by: str | None = Field(serialization_alias="createdBy")
+    updated_by: str | None = Field(serialization_alias="updatedBy")
 
     @model_validator(mode="before")
     @classmethod
@@ -71,10 +74,13 @@ class User(BaseModel):
             "role_id": role_id,
             "role": summary,
             "created_at": data.created_at,
+            "updated_at": data.updated_at,
+            "created_by": data.created_by,
+            "updated_by": data.updated_by,
         }
 
-    @field_serializer("created_at")
-    def _serialize_created_at(self, value: datetime) -> datetime:
+    @field_serializer("created_at", "updated_at")
+    def _serialize_datetimes(self, value: datetime) -> datetime:
         # SQLite reads DateTime back naive; normalize so every endpoint emits UTC.
         return ensure_utc(value)
 

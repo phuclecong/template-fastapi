@@ -7,6 +7,7 @@ from httpx import AsyncClient
 
 from app.core.config import get_settings
 from tests.helpers import PASSWORD as _PASSWORD
+from tests.helpers import auth as _auth
 
 
 def _register(
@@ -74,6 +75,27 @@ async def test_login_unknown_email_returns_401(client: AsyncClient) -> None:
 
 def _refresh(client: AsyncClient, *, refresh_token: str) -> Any:
     return client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token})
+
+
+async def test_login_refresh_logout_leave_user_audit_unchanged(client: AsyncClient) -> None:
+    registered = await _register(client)
+    first = registered.json()
+    original_user = first["user"]
+
+    login = await _login(client)
+    assert login.status_code == 200
+    assert login.json()["user"] == original_user
+
+    refreshed = await _refresh(client, refresh_token=login.json()["refreshToken"])
+    assert refreshed.status_code == 200
+    assert refreshed.json()["user"] == original_user
+
+    logout = await _logout(client, access_token=refreshed.json()["accessToken"])
+    assert logout.status_code == 204
+
+    me = await client.get("/api/v1/users/me", headers=_auth(first["accessToken"]))
+    assert me.status_code == 200
+    assert me.json() == original_user
 
 
 def _sid(access_token: str) -> str:
