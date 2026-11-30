@@ -10,7 +10,12 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import enforce_rate_limit, get_current_session_id
+from app.api.v1.dependencies import (
+    enforce_rate_limit,
+    get_current_session_id,
+    get_current_user,
+)
+from app.core.audit import get_live, live, stamp_creation
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
@@ -71,11 +76,11 @@ async def register(
     """Create a user holding ``rol_member`` and start a session."""
     email = normalize_email(payload.email)
 
-    existing = await db.scalar(select(User).where(User.email == email))
+    existing = await db.scalar(select(User).where(User.email == email, live(User)))
     if existing is not None:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_EMAIL_DETAIL)
 
-    member_role = await db.get(Role, MEMBER_ROLE_ID)
+    member_role = await get_live(db, Role, MEMBER_ROLE_ID)
     if member_role is None:
         raise ProblemDetailError(
             500,
@@ -96,6 +101,8 @@ async def register(
         # Backstop for the unique-email constraint under concurrent registration.
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_EMAIL_DETAIL) from None
 
+    # The id is assigned at flush; a self-registered User is its own Audit actor.
+    stamp_creation(user, user.id)
     return await _issue_session_tokens(db, user)
 
 
@@ -108,7 +115,7 @@ async def login(
     """Start a session for a user with valid email + password."""
     email = normalize_email(payload.email)
 
-    user = await db.scalar(select(User).where(User.email == email))
+    user = await db.scalar(select(User).where(User.email == email, live(User)))
     if user is None or not verify_password(payload.password, user.hashed_password):
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, _INVALID_CREDENTIALS_DETAIL)
 
@@ -153,7 +160,7 @@ async def refresh(
 
     access_token = create_access_token(sub=session.user_id, session_id=session.id)
 
-    user = await db.get(User, session.user_id)
+    user = await get_live(db, User, session.user_id)
     if user is None:
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, _INVALID_REFRESH_TOKEN_DETAIL)
 
@@ -167,6 +174,7 @@ async def refresh(
 @router.post("/logout", status_code=204, operation_id="logout")
 async def logout(
     session_id: Annotated[str, Depends(get_current_session_id)],
+    _current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Revoke the session identified by the access token (idempotent)."""

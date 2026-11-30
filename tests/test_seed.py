@@ -21,6 +21,7 @@ import app.models as _models  # noqa: F401  # ensure models register with Base.m
 from app.core.config import Settings
 from app.core.database import Base
 from app.core.seed import seed_admin, seed_system_roles
+from app.core.time import utcnow
 from app.models.role import ADMIN_ROLE_ID, MEMBER_ROLE_ID, Role
 from app.models.user import User
 
@@ -106,5 +107,38 @@ async def test_seed_noops_when_admin_env_is_unset(tmp_path: Path, monkeypatch: M
         count = await db.scalar(select(func.count()).select_from(User))
 
     assert count == 0
+
+    await engine.dispose()
+
+
+async def test_seed_recreates_a_deleted_admin(tmp_path: Path) -> None:
+    factory, engine = await _build_db(tmp_path, "seed.db")
+    settings = _settings(
+        admin_email="admin@example.com",
+        admin_password="admin-password-123",
+    )
+    await seed_admin(factory, settings)
+
+    async with factory() as db:
+        original = await db.scalar(select(User).where(User.email == "admin@example.com"))
+        assert original is not None
+        original.deleted_at = utcnow()
+        await db.commit()
+        original_id = original.id
+
+    await seed_admin(factory, settings)
+
+    async with factory() as db:
+        live_admin = await db.scalar(
+            select(User).where(User.email == "admin@example.com", User.deleted_at.is_(None))
+        )
+        total = await db.scalar(select(func.count()).select_from(User))
+
+    assert live_admin is not None
+    assert live_admin.id != original_id
+    assert live_admin.role_id == ADMIN_ROLE_ID
+    assert live_admin.created_by is None
+    assert live_admin.updated_by is None
+    assert total == 2
 
     await engine.dispose()

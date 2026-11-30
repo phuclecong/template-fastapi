@@ -111,7 +111,17 @@ async def test_list_users_returns_all_with_total_count(
         "grace@example.com",
     }
     for user in users:
-        assert set(user) == {"id", "name", "email", "roleId", "role", "createdAt"}
+        assert set(user) == {
+            "id",
+            "name",
+            "email",
+            "roleId",
+            "role",
+            "createdAt",
+            "updatedAt",
+            "createdBy",
+            "updatedBy",
+        }
         assert set(user["role"]) == {"id", "title", "status"}
 
 
@@ -398,6 +408,42 @@ async def test_admin_promotes_member(
     }
 
 
+async def test_admin_role_change_records_admin_as_updater(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    admin_id = await _create_admin(session_factory)
+    member = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = member.json()["user"]["id"]
+    before = member.json()["user"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    response = await client.patch(
+        f"/api/v1/users/{member_id}/role",
+        json={"roleId": ADMIN_ROLE_ID},
+        headers=_auth(admin_token),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["createdBy"] == member_id
+    assert body["updatedBy"] == admin_id
+    assert body["createdAt"] == before["createdAt"]
+    assert body["updatedAt"] != before["updatedAt"]
+
+
+async def test_directly_created_user_has_null_audit_actors(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+
+    response = await _login(client, email="admin@example.com")
+
+    assert response.status_code == 200
+    user = response.json()["user"]
+    assert user["createdBy"] is None
+    assert user["updatedBy"] is None
+
+
 async def test_admin_assigns_custom_active_role(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -639,6 +685,30 @@ async def test_admin_deletes_member_and_unassigns_their_tasks(
     assert fetched.json()["assigneeId"] is None
 
 
+async def test_admin_deleting_assignee_advances_task_audit(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    admin_id = await _create_admin(session_factory)
+    member = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = member.json()["user"]["id"]
+    member_token = member.json()["accessToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    created = await _create_task(client, token=member_token, assignee_id=member_id)
+    task_id = created.json()["id"]
+    before = created.json()
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    fetched = await client.get(f"/api/v1/tasks/{task_id}", headers=_auth(admin_token))
+    assert fetched.status_code == 200
+    body = fetched.json()
+    assert body["assigneeId"] is None
+    assert body["updatedBy"] == admin_id
+    assert datetime.fromisoformat(body["updatedAt"]) > datetime.fromisoformat(before["updatedAt"])
+
+
 async def test_member_cannot_delete_user(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -708,3 +778,123 @@ async def test_delete_user_without_token_returns_401(client: AsyncClient) -> Non
 
     assert response.status_code == 401
     assert response.json()["code"] == "unauthorized"
+
+
+async def test_deleted_user_is_hidden_from_lists_and_repeated_operations_return_404(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    member = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = member.json()["user"]["id"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    listing = await client.get("/api/v1/users", headers=_auth(admin_token))
+    assert listing.status_code == 200
+    assert listing.headers["x-total-count"] == "1"
+    assert [user["email"] for user in listing.json()] == ["admin@example.com"]
+
+    searched = await client.get(
+        "/api/v1/users", params={"q": "ada@example.com"}, headers=_auth(admin_token)
+    )
+    assert searched.status_code == 200
+    assert searched.headers["x-total-count"] == "0"
+    assert searched.json() == []
+
+    role_change = await client.patch(
+        f"/api/v1/users/{member_id}/role",
+        json={"roleId": MEMBER_ROLE_ID},
+        headers=_auth(admin_token),
+    )
+    assert role_change.status_code == 404
+    assert role_change.json()["code"] == "not_found"
+
+    repeated = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert repeated.status_code == 404
+    assert repeated.json()["code"] == "not_found"
+
+
+async def test_deleted_user_access_token_login_and_refresh_are_rejected(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    body = registered.json()
+    member_id = body["user"]["id"]
+    member_token = body["accessToken"]
+    refresh_token = body["refreshToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    me = await client.get("/api/v1/users/me", headers=_auth(member_token))
+    assert me.status_code == 401
+    assert me.json()["code"] == "unauthorized"
+
+    login_after = await _login(client, email="ada@example.com")
+    assert login_after.status_code == 401
+    assert login_after.json()["code"] == "unauthorized"
+
+    refreshed = await client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token})
+    assert refreshed.status_code == 401
+    assert refreshed.json()["code"] == "unauthorized"
+
+
+async def test_deleted_user_access_token_cannot_logout(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = registered.json()["user"]["id"]
+    member_token = registered.json()["accessToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    logout = await client.post("/api/v1/auth/logout", headers=_auth(member_token))
+    assert logout.status_code == 401
+    assert logout.json()["code"] == "unauthorized"
+
+
+async def test_deleted_admin_is_ignored_by_last_admin_guard(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    admin1_id = await _create_admin(session_factory, name="Admin One", email="admin1@example.com")
+    admin2_id = await _create_admin(session_factory, name="Admin Two", email="admin2@example.com")
+    admin1_token = (await _login(client, email="admin1@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{admin2_id}", headers=_auth(admin1_token))
+    assert deleted.status_code == 204
+
+    demote = await client.patch(
+        f"/api/v1/users/{admin1_id}/role",
+        json={"roleId": MEMBER_ROLE_ID},
+        headers=_auth(admin1_token),
+    )
+    assert demote.status_code == 403
+    assert demote.json()["code"] == "forbidden"
+
+
+async def test_deleted_user_email_can_be_registered_again(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    first = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    first_id = first.json()["user"]["id"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{first_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    again = await _register(client, name="Ada Again", email="ada@example.com")
+    assert again.status_code == 201
+    assert again.json()["user"]["id"] != first_id
+    assert again.json()["user"]["email"] == "ada@example.com"
+
+    live_duplicate = await _register(client, name="Ada Third", email="ada@example.com")
+    assert live_duplicate.status_code == 409
+    assert live_duplicate.json()["code"] == "conflict"

@@ -11,10 +11,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_admin, get_current_user
+from app.core.audit import get_live, live, mark_deleted, stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
-from app.core.time import to_utc, utcnow
+from app.core.time import to_utc
 from app.models.role import Role, RoleStatus
 from app.models.user import User
 from app.schemas.role import Role as RoleOut
@@ -90,7 +91,7 @@ async def list_roles(
     _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
 ) -> list[Role]:
     """Return roles filtered, sorted, and paginated, with the total in ``x-total-count``."""
-    conditions: list[Any] = []
+    conditions: list[Any] = [live(Role)]
     if title_like is not None:
         conditions.append(Role.title.ilike(f"%{escape_like(title_like)}%", escape="\\"))
     if description_like is not None:
@@ -196,8 +197,12 @@ def _bulk_status(body: dict[str, Any]) -> tuple[bool, RoleStatus | None]:
 
 
 async def _title_is_taken(db: AsyncSession, title: str, *, exclude_id: str | None = None) -> bool:
-    """Return True if another Role already uses ``title``, ignoring case."""
-    statement = select(Role.id).where(func.lower(Role.title) == title.lower())
+    """Return True if another live Role already uses ``title``, ignoring case.
+
+    A Deleted Role does not reserve its title, so the title can be reused; the
+    partial unique index is the race backstop.
+    """
+    statement = select(Role.id).where(func.lower(Role.title) == title.lower(), live(Role))
     if exclude_id is not None:
         statement = statement.where(Role.id != exclude_id)
     return await db.scalar(statement) is not None
@@ -207,20 +212,18 @@ async def _title_is_taken(db: AsyncSession, title: str, *, exclude_id: str | Non
 async def create_role(
     payload: RoleCreateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> Role:
     """Create a Role (Administrator only); a duplicate title is 409."""
     if await _title_is_taken(db, payload.title):
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_TITLE_DETAIL)
 
-    now = utcnow()
     role = Role(
         title=payload.title,
         description=payload.description,
         status=payload.status.value,
-        created_at=now,
-        updated_at=now,
     )
+    stamp_creation(role, admin.id)
     db.add(role)
     try:
         await db.flush()
@@ -234,7 +237,7 @@ async def create_role(
 async def bulk_update_roles(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> RoleBulkUpdateResponse:
     """Bulk-update Role descriptions/statuses (Administrator only); per-id failures reported.
 
@@ -253,12 +256,11 @@ async def bulk_update_roles(
     if not has_description and not has_status:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _BULK_NO_FIELDS_DETAIL)
 
-    roles = (await db.scalars(select(Role).where(Role.id.in_(ids)))).all()
+    roles = (await db.scalars(select(Role).where(Role.id.in_(ids), live(Role)))).all()
     roles_by_id = {role.id: role for role in roles}
 
     updated = 0
     failed: list[RoleBulkFailure] = []
-    now = utcnow()
     for role_id in ids:
         role = roles_by_id.get(role_id)
         if role is None:
@@ -277,7 +279,7 @@ async def bulk_update_roles(
         if has_description:
             role.description = description
 
-        role.updated_at = now
+        touch(role, admin.id)
         updated += 1
 
     await db.flush()
@@ -288,20 +290,23 @@ async def bulk_update_roles(
 async def bulk_delete_roles(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> RoleBulkDeleteResponse:
     """Bulk-delete Roles (Administrator only); per-id failures reported.
 
     System Roles are rejected before the held-by-a-User check, so a System Role that
-    is also held is unambiguously reported as ``system_role``.
+    is also held is unambiguously reported as ``system_role``. Both lookups ignore
+    rows that are already Deleted or held only by Deleted Users.
     """
     body = await _json_object(request)
     ids = _bulk_ids(body)
 
-    roles = (await db.scalars(select(Role).where(Role.id.in_(ids)))).all()
+    roles = (await db.scalars(select(Role).where(Role.id.in_(ids), live(Role)))).all()
     roles_by_id = {role.id: role for role in roles}
 
-    held_ids = set((await db.scalars(select(User.role_id).where(User.role_id.in_(ids)))).all())
+    held_ids = set(
+        (await db.scalars(select(User.role_id).where(User.role_id.in_(ids), live(User)))).all()
+    )
 
     deleted = 0
     failed: list[RoleBulkFailure] = []
@@ -314,7 +319,7 @@ async def bulk_delete_roles(
         elif role.id in held_ids:
             failed.append(RoleBulkFailure(id=role_id, reason="referenced"))
         else:
-            await db.delete(role)
+            mark_deleted(role, admin.id)
             deleted += 1
 
     await db.flush()
@@ -326,10 +331,10 @@ async def update_role(
     id: str,
     payload: RoleUpdateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> Role:
     """Partially update a Role (Administrator only); server-managed fields are ignored."""
-    role = await db.get(Role, id)
+    role = await get_live(db, Role, id)
     if role is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _ROLE_NOT_FOUND_DETAIL)
 
@@ -346,9 +351,9 @@ async def update_role(
             raise ProblemDetailError(409, ErrorCode.CONFLICT, _SYSTEM_ROLE_INACTIVE_DETAIL)
         role.status = payload.status.value
 
-    # An empty body (or only ignored fields) is a 200 no-op that must not bump the instant.
+    # An empty body (or only ignored fields) is a 200 no-op that must not bump the pair.
     if fields:
-        role.updated_at = utcnow()
+        touch(role, admin.id)
 
     try:
         await db.flush()
@@ -361,21 +366,25 @@ async def update_role(
 async def delete_role(
     id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> Response:
-    """Delete a Role (Administrator only); System Roles and held Roles are 409."""
-    role = await db.get(Role, id)
+    """Delete a Role (Administrator only); System Roles and held Roles are 409.
+
+    The holder guard counts live Users only, so a Role held exclusively by Deleted
+    Users can be Deleted.
+    """
+    role = await get_live(db, Role, id)
     if role is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _ROLE_NOT_FOUND_DETAIL)
 
     if role.is_system:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _SYSTEM_ROLE_DELETE_DETAIL)
 
-    holder = await db.scalar(select(User.id).where(User.role_id == id).limit(1))
+    holder = await db.scalar(select(User.id).where(User.role_id == id, live(User)).limit(1))
     if holder is not None:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _ROLE_IN_USE_DETAIL)
 
-    await db.delete(role)
+    mark_deleted(role, admin.id)
     return Response(status_code=204)
 
 
@@ -385,8 +394,8 @@ async def get_role(
     db: Annotated[AsyncSession, Depends(get_db)],
     _current_user: Annotated[User, Depends(get_current_user)],
 ) -> Role:
-    """Return the Role with ``id``, or 404."""
-    role = await db.get(Role, id)
+    """Return the live Role with ``id``, or 404."""
+    role = await get_live(db, Role, id)
     if role is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _ROLE_NOT_FOUND_DETAIL)
     return role

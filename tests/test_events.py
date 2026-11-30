@@ -9,10 +9,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.v1.endpoints.events import _event_stream
 from app.core.events import TASKS_CHANNEL, LiveEvent, encode_live_event, live_event_bus
-from tests.helpers import PASSWORD, auth
+from tests.helpers import PASSWORD, auth, create_admin
 
 _CHANNEL_QUERY = "channel=resources%2Ftasks"
 
@@ -159,3 +160,26 @@ async def test_event_stream_emits_connected_comment_then_live_event() -> None:
         "payload": {"ids": ["task-1", "task-2"]},
         "date": "2026-01-02T03:04:05+00:00",
     }
+
+
+async def test_events_rejects_token_of_deleted_user(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, user_id = await _register(client)
+    await create_admin(session_factory)
+    admin_login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@example.com", "password": PASSWORD},
+    )
+    admin_token = admin_login.json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{user_id}", headers=auth(admin_token))
+    assert deleted.status_code == 204
+
+    response = await client.get(
+        "/api/v1/events",
+        params={"channel": "resources/tasks", "access_token": token},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"

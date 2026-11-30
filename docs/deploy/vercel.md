@@ -53,17 +53,17 @@ production database — a PR preview would migrate production.
 
 Set these in Vercel (Project → Settings → Environment Variables) or with the CLI.
 
-| Variable                  | Required | Value                                                        |
-| ------------------------- | -------- | ------------------------------------------------------------ |
-| `DATABASE_URL`            | yes      | `postgresql+asyncpg://...?ssl=require`                       |
-| `JWT_SECRET`              | yes      | `openssl rand -hex 32` — otherwise the dev placeholder ships |
-| `ENVIRONMENT`             | yes      | `production`                                                 |
-| `ADMIN_EMAIL`             | no       | Set **both** admin variables or neither                      |
-| `ADMIN_PASSWORD`          | no       | At least 8 characters; seeds the first Administrator         |
-| `CORS_ORIGINS`            | yes      | JSON array, e.g. `["https://your-frontend.vercel.app"]`      |
-| `PROBLEMS_BASE_URL`       | no       | e.g. `https://your-api.vercel.app/problems`                  |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | no   | Defaults to `15`                                             |
-| `REFRESH_TOKEN_EXPIRE_DAYS`   | no   | Defaults to `30`                                             |
+| Variable                      | Required | Value                                                        |
+| ----------------------------- | -------- | ------------------------------------------------------------ |
+| `DATABASE_URL`                | yes      | `postgresql+asyncpg://...?ssl=require`                       |
+| `JWT_SECRET`                  | yes      | `openssl rand -hex 32` — otherwise the dev placeholder ships |
+| `ENVIRONMENT`                 | yes      | `production`                                                 |
+| `ADMIN_EMAIL`                 | no       | Set **both** admin variables or neither                      |
+| `ADMIN_PASSWORD`              | no       | At least 8 characters; seeds the first Administrator         |
+| `CORS_ORIGINS`                | yes      | JSON array, e.g. `["https://your-frontend.vercel.app"]`      |
+| `PROBLEMS_BASE_URL`           | no       | e.g. `https://your-api.vercel.app/problems`                  |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | no       | Defaults to `15`                                             |
+| `REFRESH_TOKEN_EXPIRE_DAYS`   | no       | Defaults to `30`                                             |
 
 `ADMIN_EMAIL` without `ADMIN_PASSWORD` (or vice versa) raises at startup.
 
@@ -76,6 +76,8 @@ npx vercel env add ADMIN_EMAIL production
 npx vercel env add ADMIN_PASSWORD production
 npx vercel env add CORS_ORIGINS production
 npx vercel env add PROBLEMS_BASE_URL production
+
+npx vercel env add DATABASE_URL --environment production --force --sensitive --value 'value...'
 ```
 
 Add the same values to Preview/Development if you use those environments.

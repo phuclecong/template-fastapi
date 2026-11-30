@@ -1,11 +1,13 @@
 """Task mutation tests: PATCH /tasks/{id}, DELETE /tasks/{id}."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.models.task import Task
 from tests.helpers import (
     PASSWORD as _PASSWORD,
 )
@@ -14,6 +16,9 @@ from tests.helpers import (
 )
 from tests.helpers import (
     create_admin as _create_admin,
+)
+from tests.helpers import (
+    create_deleted_user as _create_deleted_user,
 )
 
 
@@ -58,6 +63,20 @@ def _patch(client: AsyncClient, *, token: str, task_id: str, json: dict[str, Any
 
 def _delete(client: AsyncClient, *, token: str, task_id: str) -> Any:
     return client.delete(f"/api/v1/tasks/{task_id}", headers=_auth(token))
+
+
+async def _seed_deleted_task(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    title: str,
+    assignee_id: str | None = None,
+) -> str:
+    """Insert a Deleted Task directly."""
+    task = Task(title=title, assignee_id=assignee_id, deleted_at=datetime.now(UTC))
+    async with factory() as db:
+        db.add(task)
+        await db.commit()
+        return task.id
 
 
 async def test_assignee_can_patch_own_task(client: AsyncClient) -> None:
@@ -363,6 +382,22 @@ async def test_patch_unknown_assignee_returns_400(client: AsyncClient) -> None:
     assert response.json()["code"] == "validation_error"
 
 
+async def test_patch_deleted_assignee_returns_400(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    member = await _register(client, email="ada@example.com")
+    token = member["accessToken"]
+    task = await _create_task(client, token=token, assignee_id=member["user"]["id"])
+    deleted_id = await _create_deleted_user(session_factory)
+
+    response = await _patch(
+        client, token=token, task_id=task["id"], json={"assigneeId": deleted_id}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
 async def test_patch_unknown_task_returns_404(client: AsyncClient) -> None:
     member = await _register(client, email="ada@example.com")
 
@@ -385,6 +420,44 @@ async def test_patch_without_token_returns_401(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["code"] == "unauthorized"
+
+
+async def test_deleted_task_is_hidden_from_get_patch_and_repeat_delete(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    member = await _register(client, email="ada@example.com")
+    token = member["accessToken"]
+    deleted_id = await _seed_deleted_task(
+        session_factory, title="Gone", assignee_id=member["user"]["id"]
+    )
+
+    fetched = await client.get(f"/api/v1/tasks/{deleted_id}", headers=_auth(token))
+    patched = await _patch(client, token=token, task_id=deleted_id, json={"title": "Nope"})
+    deleted_again = await _delete(client, token=token, task_id=deleted_id)
+
+    for response in (fetched, patched, deleted_again):
+        assert response.status_code == 404
+        assert response.json()["code"] == "not_found"
+
+
+async def test_delete_soft_deletes_task_so_reads_and_lists_exclude_it(client: AsyncClient) -> None:
+    member = await _register(client, email="ada@example.com")
+    token = member["accessToken"]
+    task = await _create_task(client, token=token, assignee_id=member["user"]["id"])
+
+    response = await _delete(client, token=token, task_id=task["id"])
+
+    assert response.status_code == 204
+    fetched = await client.get(f"/api/v1/tasks/{task['id']}", headers=_auth(token))
+    patched = await _patch(client, token=token, task_id=task["id"], json={"title": "Nope"})
+    deleted_again = await _delete(client, token=token, task_id=task["id"])
+    listed = await client.get("/api/v1/tasks", headers=_auth(token))
+    assert fetched.status_code == 404
+    assert patched.status_code == 404
+    assert deleted_again.status_code == 404
+    assert listed.headers["x-total-count"] == "0"
+    assert listed.json() == []
 
 
 async def test_assignee_can_delete_own_task(client: AsyncClient) -> None:

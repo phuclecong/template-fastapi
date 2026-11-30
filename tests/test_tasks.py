@@ -4,9 +4,12 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.helpers import PASSWORD as _PASSWORD
 from tests.helpers import auth as _auth
+from tests.helpers import create_admin as _create_admin
+from tests.helpers import create_deleted_user as _create_deleted_user
 
 
 async def _token_and_user(
@@ -50,6 +53,8 @@ async def test_create_task_defaults_to_todo(client: AsyncClient) -> None:
         "dueDate",
         "createdAt",
         "updatedAt",
+        "createdBy",
+        "updatedBy",
     }
     assert body["title"] == "Write tests"
     assert body["status"] == "todo"
@@ -143,6 +148,22 @@ async def test_create_task_with_unknown_assignee_returns_400(client: AsyncClient
     assert response.json()["code"] == "validation_error"
 
 
+async def test_create_task_with_deleted_assignee_returns_400(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, _ = await _token_and_user(client)
+    deleted_id = await _create_deleted_user(session_factory)
+
+    response = await _create(
+        client,
+        token=token,
+        json={"title": "No such assignee", "assigneeId": deleted_id},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
 @pytest.mark.parametrize("status", ["todo", "in-progress", "blocked"])
 async def test_create_task_allows_non_done_statuses(client: AsyncClient, status: str) -> None:
     token, _ = await _token_and_user(client)
@@ -201,3 +222,27 @@ async def test_get_task_without_token_returns_401(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["code"] == "unauthorized"
+
+
+async def test_create_task_with_assignee_deleted_via_api_returns_400(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    _, assignee_id = await _token_and_user(client, email="assignee@example.com", name="Assignee")
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@example.com", "password": _PASSWORD},
+    )
+    admin_token = login.json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{assignee_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    response = await _create(
+        client,
+        token=admin_token,
+        json={"title": "Ghost work", "assigneeId": assignee_id},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"

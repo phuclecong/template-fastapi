@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from enum import StrEnum
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Index, String, text
+from sqlalchemy import Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-from app.core.time import utcnow
+from app.models.mixins import AuditMixin, SoftDeleteMixin
 
 ADMIN_ROLE_ID = "rol_admin"
 MEMBER_ROLE_ID = "rol_member"
@@ -29,23 +28,26 @@ class RoleStatus(StrEnum):
     INACTIVE = "inactive"
 
 
-class Role(Base):
+class Role(AuditMixin, SoftDeleteMixin, Base):
     """An assignable Role a User holds; System Roles have fixed identities."""
 
     __tablename__ = "roles"
     __table_args__ = (
-        # Case-insensitive uniqueness: ``Administrator`` and ``administrator`` collide.
-        Index("ix_roles_title_lower", text("lower(title)"), unique=True),
+        # Case-insensitive uniqueness over live rows: a Deleted Role's title can be
+        # reused, while ``Administrator`` and ``administrator`` still collide.
+        Index(
+            "ix_roles_title_lower",
+            text("lower(title)"),
+            unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=new_role_id)
     title: Mapped[str] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default=RoleStatus.ACTIVE.value)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
 
     @property
     def is_system(self) -> bool:

@@ -111,6 +111,8 @@ async def test_list_returns_contract_role_shape(
             "status": "inactive",
             "createdAt": "2024-05-02T03:00:00Z",
             "updatedAt": "2024-05-03T04:00:00Z",
+            "createdBy": None,
+            "updatedBy": None,
         }
     ]
 

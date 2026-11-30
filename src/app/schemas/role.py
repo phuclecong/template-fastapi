@@ -30,6 +30,8 @@ class Role(BaseModel):
     status: RoleStatus
     created_at: datetime = Field(serialization_alias="createdAt")
     updated_at: datetime = Field(serialization_alias="updatedAt")
+    created_by: str | None = Field(serialization_alias="createdBy")
+    updated_by: str | None = Field(serialization_alias="updatedBy")
 
     @field_serializer("created_at", "updated_at")
     def _serialize_datetimes(self, value: datetime) -> datetime:

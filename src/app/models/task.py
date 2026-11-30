@@ -10,7 +10,7 @@ from sqlalchemy import DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-from app.core.time import utcnow
+from app.models.mixins import AuditMixin, SoftDeleteMixin
 
 
 class Status(StrEnum):
@@ -30,7 +30,7 @@ class Priority(StrEnum):
     HIGH = "high"
 
 
-class Task(Base):
+class Task(AuditMixin, SoftDeleteMixin, Base):
     """A unit of work on the shared board (see GLOSSARY)."""
 
     __tablename__ = "tasks"
@@ -45,7 +45,3 @@ class Task(Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )

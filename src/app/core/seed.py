@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.audit import live
 from app.core.config import Settings
 from app.core.security import hash_password, validate_password
 from app.models.role import (
@@ -46,6 +47,10 @@ async def seed_system_roles(
     metadata (never migrated) still has the Administrator and Member Roles.
     """
     async with session_factory() as session:
+        # The id lookup is intentionally unfiltered (no ``live`` predicate): System
+        # Roles cannot be Deleted through the API, and filtering would make a
+        # Deleted row invisible to the check, forcing a primary-key conflict on
+        # reinsertion.
         existing = set(
             (await session.scalars(select(Role.id).where(Role.id.in_(SYSTEM_ROLE_IDS)))).all()
         )
@@ -83,7 +88,7 @@ async def seed_admin(
     validate_password(password)
 
     async with session_factory() as session:
-        existing = await session.scalar(select(User).where(User.email == email))
+        existing = await session.scalar(select(User).where(User.email == email, live(User)))
         if existing is not None:
             return
 

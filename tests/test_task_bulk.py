@@ -1,5 +1,6 @@
 """Task bulk-update tests: PATCH /tasks/bulk."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -15,6 +16,9 @@ from tests.helpers import (
 )
 from tests.helpers import (
     create_admin as _create_admin,
+)
+from tests.helpers import (
+    create_deleted_user as _create_deleted_user,
 )
 
 _FORBIDDEN_REASON = "You do not have permission to perform this action."
@@ -65,6 +69,20 @@ async def _seed_done_task(
 ) -> str:
     """Seed a ``done`` task directly; there is no HTTP birth path for ``done``."""
     task = Task(title=title, status=Status.DONE.value, assignee_id=assignee_id)
+    async with factory() as db:
+        db.add(task)
+        await db.commit()
+        return task.id
+
+
+async def _seed_deleted_task(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    title: str,
+    assignee_id: str,
+) -> str:
+    """Seed a Deleted Task directly."""
+    task = Task(title=title, assignee_id=assignee_id, deleted_at=datetime.now(UTC))
     async with factory() as db:
         db.add(task)
         await db.commit()
@@ -146,6 +164,43 @@ async def test_bulk_reports_not_found_for_unknown_id(client: AsyncClient) -> Non
     assert response.status_code == 200
     assert response.json()["updated"] == 1
     assert response.json()["failed"] == [{"id": unknown, "reason": _NOT_FOUND_REASON}]
+
+
+async def test_bulk_reports_not_found_for_deleted_task(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    member = await _register(client, email="ada@example.com")
+    token = member["accessToken"]
+    live = await _create_task(client, token=token, assignee_id=member["user"]["id"])
+    deleted = await _seed_deleted_task(
+        session_factory, title="Gone", assignee_id=member["user"]["id"]
+    )
+
+    response = await _bulk(
+        client,
+        token=token,
+        json={"ids": [live["id"], deleted], "status": "in-progress"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["updated"] == 1
+    assert response.json()["failed"] == [{"id": deleted, "reason": _NOT_FOUND_REASON}]
+
+
+async def test_bulk_deleted_assignee_returns_400(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    member = await _register(client, email="ada@example.com")
+    token = member["accessToken"]
+    task = await _create_task(client, token=token, assignee_id=member["user"]["id"])
+    deleted_id = await _create_deleted_user(session_factory)
+
+    response = await _bulk(
+        client, token=token, json={"ids": [task["id"]], "assigneeId": deleted_id}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
 
 
 async def test_bulk_reports_invalid_status_transition_per_id(
