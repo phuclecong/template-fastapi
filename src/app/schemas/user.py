@@ -11,6 +11,7 @@ from pydantic import (
     EmailStr,
     Field,
     field_serializer,
+    field_validator,
     model_validator,
 )
 
@@ -83,6 +84,19 @@ class User(BaseModel):
     def _serialize_datetimes(self, value: datetime) -> datetime:
         # SQLite reads DateTime back naive; normalize so every endpoint emits UTC.
         return ensure_utc(value)
+
+
+def _trim_name(value: Any) -> Any:
+    """Trim a name before its length constraints are checked."""
+    return value.strip() if isinstance(value, str) else value
+
+
+class UpdateProfileRequest(BaseModel):
+    """Body of PATCH /users/me; the name is trimmed and must be 1-100 characters."""
+
+    name: str = Field(min_length=1, max_length=100)
+
+    _trim_name = field_validator("name", mode="before")(_trim_name)
 
 
 class UpdateRoleRequest(BaseModel):

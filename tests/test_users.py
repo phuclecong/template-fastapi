@@ -1,8 +1,9 @@
-"""Users endpoint tests: GET /users, GET /users/me, PATCH /users/{id}/role, DELETE /users/{id}."""
+"""Users tests: GET /users, GET/PATCH /users/me, PATCH /users/{id}/role, DELETE /users/{id}."""
 
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -90,6 +91,215 @@ async def test_me_without_token_returns_401(client: AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["code"] == "unauthorized"
+
+
+async def test_patch_me_trims_and_persists_the_name(client: AsyncClient) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={"name": "  Ada Byron  "},
+        headers=_auth(access_token),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Ada Byron"
+    assert set(body) == {
+        "id",
+        "name",
+        "email",
+        "roleId",
+        "role",
+        "createdAt",
+        "updatedAt",
+        "createdBy",
+        "updatedBy",
+    }
+    assert body["role"] == {"id": MEMBER_ROLE_ID, "title": "Member", "status": "active"}
+
+    read = await client.get("/api/v1/users/me", headers=_auth(access_token))
+    assert read.status_code == 200
+    assert read.json()["name"] == "Ada Byron"
+
+
+async def test_patch_me_records_caller_as_updater_and_leaves_identity_fields_alone(
+    client: AsyncClient,
+) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    before = registered.json()["user"]
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={"name": "Ada Renamed"},
+        headers=_auth(access_token),
+    )
+
+    assert response.status_code == 200
+    after = response.json()
+    assert after["id"] == before["id"]
+    assert after["email"] == before["email"]
+    assert after["roleId"] == before["roleId"]
+    assert after["role"] == before["role"]
+    assert after["createdAt"] == before["createdAt"]
+    assert after["createdBy"] == before["createdBy"]
+    assert after["updatedBy"] == before["id"]
+    assert datetime.fromisoformat(after["updatedAt"]) > datetime.fromisoformat(before["updatedAt"])
+
+
+async def test_patch_me_same_trimmed_name_still_advances_the_audit_pair(
+    client: AsyncClient,
+) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    before = registered.json()["user"]
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={"name": f"  {before['name']}  "},
+        headers=_auth(access_token),
+    )
+
+    assert response.status_code == 200
+    after = response.json()
+    assert after["name"] == before["name"]
+    assert after["updatedBy"] == before["id"]
+    assert after["updatedAt"] != before["updatedAt"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ({}, "A name is required."),
+        ({"name": None}, "A name is required."),
+        ({"name": 42}, "A name is required."),
+        ({"name": ""}, "The name must be between 1 and 100 characters."),
+        ({"name": "   "}, "The name must be between 1 and 100 characters."),
+        ({"name": "a" * 101}, "The name must be between 1 and 100 characters."),
+    ],
+)
+async def test_patch_me_rejects_invalid_names(
+    client: AsyncClient, payload: dict[str, Any], detail: str
+) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch("/api/v1/users/me", json=payload, headers=_auth(access_token))
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+    assert response.json()["detail"] == detail
+
+    read = await client.get("/api/v1/users/me", headers=_auth(access_token))
+    assert read.json()["name"] == "Ada Lovelace"
+
+
+async def test_patch_me_accepts_the_100_character_boundary(client: AsyncClient) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+    name = "a" * 100
+
+    response = await client.patch(
+        "/api/v1/users/me", json={"name": name}, headers=_auth(access_token)
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == name
+
+
+async def test_patch_me_ignores_an_email_field(client: AsyncClient) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={"name": "Ada Renamed", "email": "evil@example.com"},
+        headers=_auth(access_token),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "Ada Renamed"
+    assert response.json()["email"] == "ada@example.com"
+
+    read = await client.get("/api/v1/users/me", headers=_auth(access_token))
+    assert read.json()["email"] == "ada@example.com"
+
+
+async def test_patch_me_without_token_returns_401(client: AsyncClient) -> None:
+    response = await client.patch("/api/v1/users/me", json={"name": "Nobody"})
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+async def test_patch_me_with_invalid_token_returns_401(client: AsyncClient) -> None:
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={"name": "Nobody"},
+        headers=_auth("not-a-valid-token"),
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+async def test_deleted_user_cannot_patch_me(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = registered.json()["user"]["id"]
+    member_token = registered.json()["accessToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    response = await client.patch(
+        "/api/v1/users/me", json={"name": "Ghost"}, headers=_auth(member_token)
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b'"Ada"'])
+async def test_patch_me_rejects_malformed_bodies(client: AsyncClient, content: bytes) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        content=content,
+        headers={**_auth(access_token), "content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
+async def test_patch_me_keeps_the_session_and_password_valid(client: AsyncClient) -> None:
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    access_token = registered.json()["accessToken"]
+    refresh_token = registered.json()["refreshToken"]
+
+    response = await client.patch(
+        "/api/v1/users/me", json={"name": "Ada Renamed"}, headers=_auth(access_token)
+    )
+    assert response.status_code == 200
+
+    me = await client.get("/api/v1/users/me", headers=_auth(access_token))
+    assert me.status_code == 200
+
+    login = await _login(client, email="ada@example.com")
+    assert login.status_code == 200
+    assert login.json()["user"]["name"] == "Ada Renamed"
+
+    refreshed = await client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["user"]["name"] == "Ada Renamed"
 
 
 async def test_list_users_returns_all_with_total_count(

@@ -8,6 +8,10 @@ A single-tenant, authenticated dashboard: users manage a shared task board.
 A person with an account in the dashboard, identified by a case-insensitive email that is unique among live Users. Each user holds exactly one Role.
 _Avoid_: Account, member record
 
+**Profile**:
+The authenticated User's own view of their identity: a name only they may edit, with email and Role read-only. Administrators change another User's Role, not their Profile.
+_Avoid_: Account, user settings
+
 **Role**:
 A named capability level a User holds. The Administrator System Role grants workspace administration; the Member System Role is the default for new Users. Administrators may create further Roles, but only the Administrator System Role grants administration.
 _Avoid_: Permission, privilege, group
