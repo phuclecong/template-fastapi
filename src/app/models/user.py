@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import ForeignKey, Index, String, text
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.core.time import utcnow
+from app.models.mixins import AuditMixin, SoftDeleteMixin
 from app.models.role import ADMIN_ROLE_ID
 
 if TYPE_CHECKING:
@@ -23,21 +23,33 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-class User(Base):
+class User(AuditMixin, SoftDeleteMixin, Base):
     """A person with an account, identified by a unique, case-insensitive email."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        # Email uniqueness applies to live rows only, so a Deleted account's email
+        # can be registered again. Mirrored by the Alembic migration.
+        Index(
+            "ix_users_email",
+            "email",
+            unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(255))
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(255))
     hashed_password: Mapped[str] = mapped_column(String(255))
     role_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("roles.id", ondelete="RESTRICT"), index=True
     )
     # Async ORM cannot lazy-load: selectin makes every User load carry its Role.
-    role: Mapped[Role] = relationship(lazy="selectin")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Pin the join to role_id: Role's audit/delete actors also reference users, so the
+    # direction of the users/roles join is otherwise ambiguous.
+    role: Mapped[Role] = relationship(lazy="selectin", foreign_keys=[role_id])
 
     @hybrid_property
     def is_administrator(self) -> bool:
