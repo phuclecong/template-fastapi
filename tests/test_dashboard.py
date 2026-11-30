@@ -37,6 +37,7 @@ async def _seed_user(
     name: str,
     email: str,
     user_id: str | None = None,
+    deleted_at: datetime | None = None,
 ) -> str:
     """Insert a Member directly so an assignee with a chosen id can be seeded."""
     user = User(
@@ -45,6 +46,7 @@ async def _seed_user(
         email=email,
         hashed_password=hash_password(_PASSWORD),
         role_id=MEMBER_ROLE_ID,
+        deleted_at=deleted_at,
     )
     async with factory() as db:
         db.add(user)
@@ -60,6 +62,7 @@ async def _seed_task(
     priority: str | None = None,
     assignee_id: str | None = None,
     due_date: datetime | None = None,
+    deleted_at: datetime | None = None,
 ) -> str:
     """Insert a task directly; ``done`` tasks have no HTTP birth path."""
     task = Task(
@@ -68,6 +71,7 @@ async def _seed_task(
         priority=priority,
         assignee_id=assignee_id,
         due_date=due_date,
+        deleted_at=deleted_at,
     )
     async with factory() as db:
         db.add(task)
@@ -269,6 +273,87 @@ async def test_by_assignee_omits_unassigned_bucket_when_no_task_is_unassigned(
     body = await _summary(client, token)
 
     assert body["byAssignee"] == [{"assigneeId": assignee_id, "name": "Ava", "count": 1}]
+
+
+async def test_dashboard_excludes_deleted_tasks_from_all_aggregates(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token, _ = await _token_and_user(client)
+    now = datetime.now(UTC)
+    ava = await _seed_user(session_factory, name="Ava", email="ava@example.com")
+    await _seed_task(
+        session_factory,
+        title="live overdue",
+        status=Status.TODO.value,
+        priority=Priority.HIGH.value,
+        assignee_id=ava,
+        due_date=now - timedelta(minutes=1),
+    )
+    await _seed_task(
+        session_factory,
+        title="live done",
+        status=Status.DONE.value,
+        priority=Priority.LOW.value,
+        assignee_id=ava,
+    )
+    await _seed_task(
+        session_factory,
+        title="deleted overdue unassigned",
+        status=Status.TODO.value,
+        priority=None,
+        due_date=now - timedelta(minutes=1),
+        deleted_at=now,
+    )
+    await _seed_task(
+        session_factory,
+        title="deleted done assigned",
+        status=Status.DONE.value,
+        priority=Priority.HIGH.value,
+        assignee_id=ava,
+        deleted_at=now,
+    )
+
+    body = await _summary(client, token)
+
+    assert body["totals"] == {
+        "total": 2,
+        "open": 1,
+        "overdue": 1,
+        "completionRate": 0.5,
+    }
+    assert body["byStatus"] == [
+        {"status": "todo", "count": 1},
+        {"status": "in-progress", "count": 0},
+        {"status": "done", "count": 1},
+        {"status": "blocked", "count": 0},
+    ]
+    assert body["byPriority"] == [
+        {"priority": "low", "count": 1},
+        {"priority": "medium", "count": 0},
+        {"priority": "high", "count": 1},
+        {"priority": "unassigned", "count": 0},
+    ]
+    assert body["byAssignee"] == [{"assigneeId": ava, "name": "Ava", "count": 2}]
+
+
+async def test_dashboard_assignee_join_ignores_deleted_users(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token, _ = await _token_and_user(client)
+    gone = await _seed_user(
+        session_factory,
+        name="Gone",
+        email="gone@example.com",
+        deleted_at=datetime.now(UTC),
+    )
+    await _seed_task(session_factory, title="orphan", assignee_id=gone)
+
+    body = await _summary(client, token)
+
+    assert body["totals"]["total"] == 1
+    assert body["byAssignee"] == []
 
 
 async def test_empty_board_returns_zero_filled_summary(client: AsyncClient) -> None:
