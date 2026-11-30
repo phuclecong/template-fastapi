@@ -1,12 +1,15 @@
-"""Authentication endpoints: register, login, refresh, logout (POST /auth/*)."""
+"""Authentication endpoints: register, login, refresh, logout, password reset."""
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Response
-from sqlalchemy import or_, select
+from fastapi import APIRouter, BackgroundTasks, Depends, Response
+from pydantic import EmailStr, TypeAdapter, ValidationError
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,36 +18,71 @@ from app.api.v1.dependencies import (
     get_current_session_id,
     get_current_user,
 )
-from app.core.audit import get_live, live, stamp_creation
+from app.core.audit import get_live, live, stamp_creation, touch
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
+from app.core.mailer import Mailer, build_password_reset_link, get_mailer
 from app.core.security import (
+    MIN_PASSWORD_LENGTH,
     create_access_token,
     generate_refresh_token,
+    generate_reset_token,
     hash_password,
     hash_refresh_token,
+    hash_reset_token,
     verify_password,
 )
 from app.core.time import ensure_utc, utcnow
+from app.models.password_reset_token import PasswordResetToken
 from app.models.role import MEMBER_ROLE_ID, Role
 from app.models.session import Session
 from app.models.user import User, normalize_email
 from app.schemas.auth import (
     AuthResponse,
+    ForgotPasswordRequest,
     LoginRequest,
     RefreshRequest,
     RefreshResponse,
     RegisterRequest,
+    ResetPasswordRequest,
 )
 from app.schemas.user import User as UserOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+logger = logging.getLogger(__name__)
+_email_adapter = TypeAdapter(EmailStr)
+
 _DUPLICATE_EMAIL_DETAIL = "A user with this email already exists."
 _INVALID_CREDENTIALS_DETAIL = "Invalid email or password."
 _INVALID_REFRESH_TOKEN_DETAIL = "Invalid refresh token."
 _REFRESH_REUSE_DETAIL = "Refresh token reuse detected; session revoked."
+_INVALID_RESET_TOKEN_DETAIL = "This reset link is invalid or has expired."
+_INVALID_EMAIL_DETAIL = "A valid email address is required."
+_BLANK_PASSWORD_DETAIL = "A new password is required."
+
+
+def _normalized_email_or_400(raw: str) -> str:
+    """Validate a submitted email and return its canonical (lowercase) form."""
+    try:
+        validated = _email_adapter.validate_python(raw.strip())
+    except ValidationError:
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_EMAIL_DETAIL) from None
+    return normalize_email(str(validated))
+
+
+async def _deliver_reset_email(
+    mailer: Mailer, *, to: str, reset_link: str, expires_in_minutes: int
+) -> None:
+    """Send the reset link, swallowing transport failures to keep the 202 uniform."""
+    try:
+        await mailer.send_password_reset(
+            to=to, reset_link=reset_link, expires_in_minutes=expires_in_minutes
+        )
+    except Exception:
+        # Never log the address or the token; the stack trace is enough to act on.
+        logger.exception("Password reset email delivery failed.")
 
 
 async def _issue_session_tokens(db: AsyncSession, user: User) -> AuthResponse:
@@ -58,7 +96,9 @@ async def _issue_session_tokens(db: AsyncSession, user: User) -> AuthResponse:
     db.add(session)
     await db.flush()
 
-    access_token = create_access_token(sub=user.id, session_id=session.id)
+    access_token = create_access_token(
+        sub=user.id, session_id=session.id, password_version=user.password_version
+    )
 
     return AuthResponse(
         accessToken=access_token,
@@ -158,17 +198,133 @@ async def refresh(
     session.refresh_token_hash = hash_refresh_token(new_refresh_token)
     session.expires_at = now + timedelta(days=get_settings().refresh_token_expire_days)
 
-    access_token = create_access_token(sub=session.user_id, session_id=session.id)
-
     user = await get_live(db, User, session.user_id)
     if user is None:
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, _INVALID_REFRESH_TOKEN_DETAIL)
+
+    access_token = create_access_token(
+        sub=session.user_id, session_id=session.id, password_version=user.password_version
+    )
 
     return RefreshResponse(
         accessToken=access_token,
         refreshToken=new_refresh_token,
         user=UserOut.model_validate(user),
     )
+
+
+@router.post(
+    "/forgot-password",
+    status_code=202,
+    response_class=Response,
+    operation_id="forgotPassword",
+)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _rate_limit: Annotated[None, Depends(enforce_rate_limit)],
+    mailer: Annotated[Mailer, Depends(get_mailer)],
+) -> Response:
+    """Record a Reset token and email it, answering 202 for every well-formed address.
+
+    Live, unknown, and Deleted accounts are indistinguishable: only a live User
+    creates a token and receives an email.
+    """
+    email = _normalized_email_or_400(payload.email)
+
+    user = await db.scalar(select(User).where(User.email == email, live(User)))
+    if user is not None:
+        settings = get_settings()
+        token = generate_reset_token()
+        now = utcnow()
+
+        # Only the newest request may be redeemed.
+        await db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id))
+        db.add(
+            PasswordResetToken(
+                user_id=user.id,
+                token_hash=hash_reset_token(token),
+                created_at=now,
+                expires_at=now + timedelta(minutes=settings.password_reset_token_expire_minutes),
+            )
+        )
+        # Commit before delivery so a fast click cannot outrun the token row.
+        await db.commit()
+
+        background_tasks.add_task(
+            _deliver_reset_email,
+            mailer,
+            to=user.email,
+            reset_link=build_password_reset_link(token),
+            expires_in_minutes=settings.password_reset_token_expire_minutes,
+        )
+
+    return Response(status_code=202)
+
+
+@router.post(
+    "/reset-password",
+    status_code=204,
+    response_class=Response,
+    operation_id="resetPassword",
+)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _rate_limit: Annotated[None, Depends(enforce_rate_limit)],
+) -> Response:
+    """Set a new password from a valid Reset token and consume it."""
+    new_password = payload.newPassword
+    if not new_password.strip():
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _BLANK_PASSWORD_DETAIL)
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        raise ProblemDetailError(
+            400,
+            ErrorCode.VALIDATION_ERROR,
+            f"Password must be at least {MIN_PASSWORD_LENGTH} characters.",
+        )
+
+    now = utcnow()
+    record = await db.scalar(
+        select(PasswordResetToken).where(
+            PasswordResetToken.token_hash == hash_reset_token(payload.token)
+        )
+    )
+    if record is None or record.used_at is not None or ensure_utc(record.expires_at) <= now:
+        raise ProblemDetailError(400, ErrorCode.INVALID_TOKEN, _INVALID_RESET_TOKEN_DETAIL)
+
+    user = await get_live(db, User, record.user_id)
+    if user is None:
+        raise ProblemDetailError(400, ErrorCode.INVALID_TOKEN, _INVALID_RESET_TOKEN_DETAIL)
+
+    # Consume atomically so two concurrent redemptions cannot both succeed.
+    consumed = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(PasswordResetToken)
+            .where(
+                PasswordResetToken.id == record.id,
+                PasswordResetToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        ),
+    )
+    if consumed.rowcount != 1:
+        raise ProblemDetailError(400, ErrorCode.INVALID_TOKEN, _INVALID_RESET_TOKEN_DETAIL)
+
+    user.hashed_password = hash_password(new_password)
+    user.password_version = (user.password_version or 0) + 1
+    touch(user, user.id)
+
+    # Every session issued before the reset stops working, including refresh.
+    await db.execute(
+        update(Session)
+        .where(Session.user_id == user.id, Session.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+
+    return Response(status_code=204)
 
 
 @router.post("/logout", status_code=204, operation_id="logout")

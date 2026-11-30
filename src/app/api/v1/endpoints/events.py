@@ -11,7 +11,10 @@ from fastapi.responses import StreamingResponse
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.v1.dependencies import INVALID_ACCESS_TOKEN_DETAIL
+from app.api.v1.dependencies import (
+    INVALID_ACCESS_TOKEN_DETAIL,
+    is_current_password_version,
+)
 from app.core.audit import get_live
 from app.core.database import get_session_factory
 from app.core.errors import ErrorCode, ProblemDetailError
@@ -52,7 +55,7 @@ async def get_stream_user(
 
     async with session_factory() as session:
         user = await get_live(session, User, user_id)
-    if user is None:
+    if user is None or not is_current_password_version(payload, user):
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, INVALID_ACCESS_TOKEN_DETAIL)
     return user
 

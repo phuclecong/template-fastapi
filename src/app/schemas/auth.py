@@ -30,6 +30,24 @@ class PasswordUpdateRequest(BaseModel):
     newPassword: str = Field(min_length=MIN_PASSWORD_LENGTH)
 
 
+class ForgotPasswordRequest(BaseModel):
+    """Body of POST /auth/forgot-password.
+
+    ``email`` stays a plain string so a malformed address is a contract 400
+    rather than a schema 422; the endpoint validates it. The extra keeps the
+    generated schema's ``format: email`` that ``EmailStr`` would have produced.
+    """
+
+    email: str = Field(json_schema_extra={"format": "email"})
+
+
+class ResetPasswordRequest(BaseModel):
+    """Body of POST /auth/reset-password."""
+
+    token: str
+    newPassword: str
+
+
 class RefreshRequest(BaseModel):
     """Body of POST /auth/refresh."""
 

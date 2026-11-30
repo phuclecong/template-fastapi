@@ -64,8 +64,17 @@ Set these in Vercel (Project → Settings → Environment Variables) or with the
 | `PROBLEMS_BASE_URL`           | no       | e.g. `https://your-api.vercel.app/problems`                  |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | no       | Defaults to `15`                                             |
 | `REFRESH_TOKEN_EXPIRE_DAYS`   | no       | Defaults to `30`                                             |
+| `FRONTEND_BASE_URL`           | yes      | Frontend origin, e.g. `https://your-frontend.vercel.app`     |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | for password reset | SMTP delivery for reset emails       |
+| `SMTP_STARTTLS`, `SMTP_USE_TLS` | no     | Defaults `true` / `false` (STARTTLS on 587, implicit TLS on 465) |
+| `MAIL_FROM`                   | no       | Defaults to `no-reply@example.com`                           |
+| `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | no | Defaults to `30`                                     |
 
 `ADMIN_EMAIL` without `ADMIN_PASSWORD` (or vice versa) raises at startup.
+
+Without `SMTP_HOST`, the app still starts and `POST /api/v1/auth/forgot-password`
+still answers `202`, but no reset email is delivered; the server logs one startup
+warning instead of writing the token to logs.
 
 ```bash
 npx vercel link
@@ -76,6 +85,13 @@ npx vercel env add ADMIN_EMAIL production
 npx vercel env add ADMIN_PASSWORD production
 npx vercel env add CORS_ORIGINS production
 npx vercel env add PROBLEMS_BASE_URL production
+npx vercel env add FRONTEND_BASE_URL production
+# Add these too if password reset email delivery is enabled:
+# npx vercel env add SMTP_HOST production
+# npx vercel env add SMTP_PORT production
+# npx vercel env add SMTP_USERNAME production
+# npx vercel env add SMTP_PASSWORD production
+# npx vercel env add MAIL_FROM production
 
 npx vercel env add DATABASE_URL --environment production --force --sensitive --value 'value...'
 ```

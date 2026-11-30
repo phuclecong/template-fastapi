@@ -37,13 +37,18 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(*, sub: str, session_id: str) -> str:
-    """Encode a JWT access token carrying the user id and session id."""
+def create_access_token(*, sub: str, session_id: str, password_version: int) -> str:
+    """Encode a JWT access token carrying the user id, session id, and password version.
+
+    ``pv`` records the User's password version at issue time. A Password reset
+    bumps that version, so tokens carrying an older value stop resolving.
+    """
     settings = get_settings()
     now = datetime.now(UTC)
     payload = {
         "sub": sub,
         "sid": session_id,
+        "pv": password_version,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
     }
@@ -63,4 +68,14 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 def hash_refresh_token(token: str) -> str:
     """Hash a refresh token for server-side storage."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def generate_reset_token() -> str:
+    """Generate an opaque, URL-safe Reset token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_reset_token(token: str) -> str:
+    """Hash a Reset token for server-side storage."""
     return hashlib.sha256(token.encode()).hexdigest()

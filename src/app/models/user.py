@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Index, String, text
+from sqlalchemy import ForeignKey, Index, Integer, String, text
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -43,6 +43,10 @@ class User(AuditMixin, SoftDeleteMixin, Base):
     name: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(255))
     hashed_password: Mapped[str] = mapped_column(String(255))
+    # Bumped by a Password reset; access tokens carry the value they were issued
+    # with, so tokens minted before the reset stop resolving. Legacy tokens and
+    # rows read as zero through the column default.
+    password_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     role_id: Mapped[str] = mapped_column(
         String(40), ForeignKey("roles.id", ondelete="RESTRICT"), index=True
     )
