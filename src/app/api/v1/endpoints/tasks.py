@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -125,23 +126,33 @@ def _apply_status_transition(task: Task, new_status: Status) -> None:
     raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_STATUS_TRANSITION_DETAIL)
 
 
-@router.get("", response_model=list[TaskOut], operation_id="listTasks")
-async def list_tasks(
-    response: Response,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _current_user: Annotated[User, Depends(get_current_user)],
-    q: Annotated[str | None, Query()] = None,
-    status: Annotated[list[str] | None, Query()] = None,
-    priority: Annotated[list[str] | None, Query()] = None,
-    assignee_id: Annotated[list[str] | None, Query(alias="assigneeId")] = None,
-    due_date_gte: Annotated[AwareDatetime | None, Query(alias="dueDate_gte")] = None,
-    due_date_lte: Annotated[AwareDatetime | None, Query(alias="dueDate_lte")] = None,
-    _start: Annotated[int, Query(ge=0)] = 0,
-    _end: Annotated[int | None, Query(ge=0)] = None,
-    _sort: Annotated[str, Query()] = "title",
-    _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
-) -> list[Task]:
-    """Return tasks filtered, sorted, and paginated, with the total in ``x-total-count``."""
+@dataclass(frozen=True)
+class _TaskListQuery:
+    """Filters, validated ordering, and matching count for a Task view."""
+
+    conditions: list[Any]
+    order_by: Any
+    total: int
+
+
+async def _build_task_list_query(
+    db: AsyncSession,
+    *,
+    q: str | None = None,
+    status: list[str] | None = None,
+    priority: list[str] | None = None,
+    assignee_id: list[str] | None = None,
+    due_date_gte: AwareDatetime | None = None,
+    due_date_lte: AwareDatetime | None = None,
+    sort: str = "title",
+    order: Literal["asc", "desc"] = "asc",
+) -> _TaskListQuery:
+    """Build the shared Task view: filters, validated sort order, and total.
+
+    Both the list and export endpoints use this so their filtering and ordering cannot
+    drift. Pagination is the caller's concern: ``total`` counts every matching task, and
+    ``conditions``/``order_by`` can be combined with or without ``offset``/``limit``.
+    """
     conditions: list[Any] = [live(Task)]
     if q is not None:
         conditions.append(Task.title.ilike(f"%{escape_like(q)}%", escape="\\"))
@@ -176,21 +187,55 @@ async def list_tasks(
 
     total = await db.scalar(select(func.count()).select_from(Task).where(*conditions))
 
-    sort_key = _SORT_KEYS.get(_sort)
+    sort_key = _SORT_KEYS.get(sort)
     if sort_key is None:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_SORT_FIELD_DETAIL)
-    if _sort == "dueDate":
+    if sort == "dueDate":
         # Nulls always sort last, regardless of direction.
-        order = sort_key.asc().nulls_last() if _order == "asc" else sort_key.desc().nulls_last()
+        order_by = sort_key.asc().nulls_last() if order == "asc" else sort_key.desc().nulls_last()
     else:
-        order = sort_key.asc() if _order == "asc" else sort_key.desc()
+        order_by = sort_key.asc() if order == "asc" else sort_key.desc()
 
-    statement = select(Task).where(*conditions).order_by(order, Task.id).offset(_start)
+    return _TaskListQuery(conditions=conditions, order_by=order_by, total=total or 0)
+
+
+@router.get("", response_model=list[TaskOut], operation_id="listTasks")
+async def list_tasks(
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _current_user: Annotated[User, Depends(get_current_user)],
+    q: Annotated[str | None, Query()] = None,
+    status: Annotated[list[str] | None, Query()] = None,
+    priority: Annotated[list[str] | None, Query()] = None,
+    assignee_id: Annotated[list[str] | None, Query(alias="assigneeId")] = None,
+    due_date_gte: Annotated[AwareDatetime | None, Query(alias="dueDate_gte")] = None,
+    due_date_lte: Annotated[AwareDatetime | None, Query(alias="dueDate_lte")] = None,
+    _start: Annotated[int, Query(ge=0)] = 0,
+    _end: Annotated[int | None, Query(ge=0)] = None,
+    _sort: Annotated[str, Query()] = "title",
+    _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
+) -> list[Task]:
+    """Return tasks filtered, sorted, and paginated, with the total in ``x-total-count``."""
+    query = await _build_task_list_query(
+        db,
+        q=q,
+        status=status,
+        priority=priority,
+        assignee_id=assignee_id,
+        due_date_gte=due_date_gte,
+        due_date_lte=due_date_lte,
+        sort=_sort,
+        order=_order,
+    )
+
+    statement = (
+        select(Task).where(*query.conditions).order_by(query.order_by, Task.id).offset(_start)
+    )
     if _end is not None:
         statement = statement.limit(max(0, _end - _start))
 
     tasks = list((await db.scalars(statement)).all())
-    response.headers["x-total-count"] = str(total or 0)
+    response.headers["x-total-count"] = str(query.total)
     return tasks
 
 
