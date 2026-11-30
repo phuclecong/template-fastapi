@@ -781,7 +781,7 @@ components:
       enum: [active, inactive]
     Role:
       type: object
-      required: [id, title, description, status, createdAt, updatedAt]
+      required: [id, title, description, status, createdAt, updatedAt, createdBy, updatedBy]
       properties:
         id:
           type: string
@@ -798,6 +798,18 @@ components:
         updatedAt:
           type: string
           format: date-time
+        createdBy:
+          type: string
+          nullable: true
+          description: >-
+            User id of the Audit actor; server-managed and ignored if supplied.
+            Null for system-created rows such as seeded System Roles.
+        updatedBy:
+          type: string
+          nullable: true
+          description: >-
+            User id of the Audit actor; server-managed and ignored if supplied.
+            Null for system-created rows such as seeded System Roles.
     RoleCreateRequest:
       type: object
       required: [title]

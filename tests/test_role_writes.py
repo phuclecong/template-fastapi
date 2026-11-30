@@ -34,6 +34,13 @@ def _delete(client: AsyncClient, *, token: str, role_id: str) -> Any:
     return client.delete(f"/api/v1/roles/{role_id}", headers=_auth(token))
 
 
+async def _user_id(client: AsyncClient, token: str) -> str:
+    """Return the signed-in administrator's User id."""
+    response = await client.get("/api/v1/users/me", headers=_auth(token))
+    assert response.status_code == 200
+    return response.json()["id"]
+
+
 async def _new_role(
     client: AsyncClient,
     *,
@@ -74,6 +81,33 @@ async def test_create_returns_full_role_with_trimmed_input_and_active_default(
     fetched = await client.get(f"/api/v1/roles/{body['id']}", headers=_auth(token))
     assert fetched.status_code == 200
     assert fetched.json() == body
+
+
+async def test_create_records_the_acting_administrator_as_creator_and_updater(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+    admin_id = await _user_id(client, token)
+
+    response = await _create(client, token=token, json={"title": "Editor"})
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["createdBy"] == admin_id
+    assert body["updatedBy"] == admin_id
+
+
+async def test_seeded_system_roles_have_null_audit_actors(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+
+    for role_id in ("rol_admin", "rol_member"):
+        response = await client.get(f"/api/v1/roles/{role_id}", headers=_auth(token))
+        assert response.status_code == 200
+        body = response.json()
+        assert body["createdBy"] is None
+        assert body["updatedBy"] is None
 
 
 async def test_created_role_id_fits_stored_columns(
@@ -213,6 +247,52 @@ async def test_patch_ignores_server_managed_fields(
     assert body["id"] == created["id"]
     assert body["createdAt"] == created["createdAt"]
     assert body["updatedAt"] != "2000-01-01T00:00:00Z"
+
+
+async def test_patch_records_the_acting_administrator_as_last_updater(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+    admin_id = await _user_id(client, token)
+    seeded = await client.get("/api/v1/roles/rol_admin", headers=_auth(token))
+    assert seeded.json()["createdBy"] is None
+    assert seeded.json()["updatedBy"] is None
+
+    response = await _patch(
+        client, token=token, role_id="rol_admin", json={"title": "Workspace Owner"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["createdBy"] is None
+    assert body["updatedBy"] == admin_id
+    assert body["updatedAt"] != seeded.json()["updatedAt"]
+
+
+async def test_create_and_patch_ignore_client_supplied_audit_fields(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+    admin_id = await _user_id(client, token)
+
+    created = await _create(
+        client,
+        token=token,
+        json={"title": "Editor", "createdBy": "usr_forged", "updatedBy": "usr_forged"},
+    )
+    assert created.status_code == 201
+    assert created.json()["createdBy"] == admin_id
+    assert created.json()["updatedBy"] == admin_id
+
+    patched = await _patch(
+        client,
+        token=token,
+        role_id=created.json()["id"],
+        json={"description": "Edited", "createdBy": "usr_forged", "updatedBy": "usr_forged"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["createdBy"] == admin_id
+    assert patched.json()["updatedBy"] == admin_id
 
 
 async def test_patch_empty_is_a_noop_and_does_not_bump_updated_at(
