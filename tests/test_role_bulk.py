@@ -51,6 +51,13 @@ async def _get(client: AsyncClient, *, token: str, role_id: str) -> dict[str, An
     return response.json()
 
 
+async def _user_id(client: AsyncClient, token: str) -> str:
+    """Return the signed-in administrator's User id."""
+    response = await client.get("/api/v1/users/me", headers=_auth(token))
+    assert response.status_code == 200
+    return response.json()["id"]
+
+
 async def test_bulk_update_requires_authentication(client: AsyncClient) -> None:
     response = await client.patch("/api/v1/roles/bulk", json={"ids": ["rol_member"]})
 
@@ -94,6 +101,50 @@ async def test_bulk_update_applies_fields_to_every_id_and_bumps_updated_at(
         assert stored["description"] == "Shared"
         assert stored["status"] == "inactive"
         assert stored["updatedAt"] != created["updatedAt"]
+
+
+async def test_bulk_update_records_the_acting_administrator_as_last_updater(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+    admin_id = await _user_id(client, token)
+    first = await _new_role(client, token=token, title="Editor")
+    second = await _new_role(client, token=token, title="Reviewer")
+
+    response = await _bulk_update(
+        client, token=token, json={"ids": [first["id"], second["id"]], "status": "inactive"}
+    )
+
+    assert response.status_code == 200
+    for created in (first, second):
+        stored = await _get(client, token=token, role_id=created["id"])
+        assert stored["createdBy"] == admin_id
+        assert stored["updatedBy"] == admin_id
+        assert stored["updatedAt"] != created["updatedAt"]
+
+
+async def test_bulk_update_ignores_client_supplied_audit_fields(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token = await _admin_token(client, session_factory)
+    admin_id = await _user_id(client, token)
+    created = await _new_role(client, token=token, title="Editor")
+
+    response = await _bulk_update(
+        client,
+        token=token,
+        json={
+            "ids": [created["id"]],
+            "status": "inactive",
+            "createdBy": "usr_forged",
+            "updatedBy": "usr_forged",
+        },
+    )
+
+    assert response.status_code == 200
+    stored = await _get(client, token=token, role_id=created["id"])
+    assert stored["createdBy"] == admin_id
+    assert stored["updatedBy"] == admin_id
 
 
 async def test_bulk_update_deduplicates_ids(

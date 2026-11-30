@@ -11,10 +11,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_admin, get_current_user
+from app.core.audit import stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
-from app.core.time import to_utc, utcnow
+from app.core.time import to_utc
 from app.models.role import Role, RoleStatus
 from app.models.user import User
 from app.schemas.role import Role as RoleOut
@@ -207,20 +208,18 @@ async def _title_is_taken(db: AsyncSession, title: str, *, exclude_id: str | Non
 async def create_role(
     payload: RoleCreateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> Role:
     """Create a Role (Administrator only); a duplicate title is 409."""
     if await _title_is_taken(db, payload.title):
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_TITLE_DETAIL)
 
-    now = utcnow()
     role = Role(
         title=payload.title,
         description=payload.description,
         status=payload.status.value,
-        created_at=now,
-        updated_at=now,
     )
+    stamp_creation(role, admin.id)
     db.add(role)
     try:
         await db.flush()
@@ -234,7 +233,7 @@ async def create_role(
 async def bulk_update_roles(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> RoleBulkUpdateResponse:
     """Bulk-update Role descriptions/statuses (Administrator only); per-id failures reported.
 
@@ -258,7 +257,6 @@ async def bulk_update_roles(
 
     updated = 0
     failed: list[RoleBulkFailure] = []
-    now = utcnow()
     for role_id in ids:
         role = roles_by_id.get(role_id)
         if role is None:
@@ -277,7 +275,7 @@ async def bulk_update_roles(
         if has_description:
             role.description = description
 
-        role.updated_at = now
+        touch(role, admin.id)
         updated += 1
 
     await db.flush()
@@ -326,7 +324,7 @@ async def update_role(
     id: str,
     payload: RoleUpdateRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> Role:
     """Partially update a Role (Administrator only); server-managed fields are ignored."""
     role = await db.get(Role, id)
@@ -346,9 +344,9 @@ async def update_role(
             raise ProblemDetailError(409, ErrorCode.CONFLICT, _SYSTEM_ROLE_INACTIVE_DETAIL)
         role.status = payload.status.value
 
-    # An empty body (or only ignored fields) is a 200 no-op that must not bump the instant.
+    # An empty body (or only ignored fields) is a 200 no-op that must not bump the pair.
     if fields:
-        role.updated_at = utcnow()
+        touch(role, admin.id)
 
     try:
         await db.flush()
