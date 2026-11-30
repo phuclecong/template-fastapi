@@ -50,6 +50,8 @@ async def test_create_task_defaults_to_todo(client: AsyncClient) -> None:
         "dueDate",
         "createdAt",
         "updatedAt",
+        "createdBy",
+        "updatedBy",
     }
     assert body["title"] == "Write tests"
     assert body["status"] == "todo"

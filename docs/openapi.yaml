@@ -1086,7 +1086,7 @@ components:
             inactive Roles are rejected with 400.
     Task:
       type: object
-      required: [id, title, status, createdAt, updatedAt]
+      required: [id, title, status, createdAt, updatedAt, createdBy, updatedBy]
       properties:
         id:
           type: string
@@ -1117,6 +1117,18 @@ components:
         updatedAt:
           type: string
           format: date-time
+        createdBy:
+          type: string
+          nullable: true
+          description: >-
+            User id of the Audit actor who created the task; server-managed and
+            ignored if supplied. Null only for system-created rows.
+        updatedBy:
+          type: string
+          nullable: true
+          description: >-
+            User id of the Audit actor who last updated the task; server-managed
+            and ignored if supplied. Null only for system-created rows.
     TaskCreateRequest:
       type: object
       required: [title]
