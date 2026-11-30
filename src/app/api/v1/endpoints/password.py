@@ -9,6 +9,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_session_id, get_current_user
+from app.core.audit import touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.security import hash_password, verify_password
@@ -34,6 +35,7 @@ async def update_password(
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _WRONG_CURRENT_PASSWORD_DETAIL)
 
     current_user.hashed_password = hash_password(payload.newPassword)
+    touch(current_user, current_user.id)
 
     await db.execute(
         update(Session)

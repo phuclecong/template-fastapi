@@ -30,12 +30,26 @@ async def test_register_returns_201_with_tokens_and_member_user(client: AsyncCli
     assert set(body) == {"accessToken", "refreshToken", "user"}
 
     user = body["user"]
-    assert set(user) == {"id", "name", "email", "roleId", "role", "createdAt"}
+    assert set(user) == {
+        "id",
+        "name",
+        "email",
+        "roleId",
+        "role",
+        "createdAt",
+        "updatedAt",
+        "createdBy",
+        "updatedBy",
+    }
     assert user["name"] == "Ada Lovelace"
     assert user["email"] == "ada@example.com"
     assert user["roleId"] == "rol_member"
     assert user["role"] == {"id": "rol_member", "title": "Member", "status": "active"}
     assert user["id"]
+    # Self-registration is its own Audit actor, created and updated at the same instant.
+    assert user["createdBy"] == user["id"]
+    assert user["updatedBy"] == user["id"]
+    assert user["createdAt"] == user["updatedAt"]
 
     assert body["accessToken"]
     assert body["refreshToken"]
@@ -49,6 +63,28 @@ async def test_register_returns_201_with_tokens_and_member_user(client: AsyncCli
     assert claims["sub"] == user["id"]
     assert isinstance(claims["sid"], str) and claims["sid"]
     assert claims["exp"] > claims["iat"]
+
+
+async def test_register_ignores_client_supplied_audit_fields(client: AsyncClient) -> None:
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "name": "Ada Lovelace",
+            "email": "ada@example.com",
+            "password": _DEFAULT_PASSWORD,
+            "createdBy": "forged-user",
+            "updatedBy": "forged-user",
+            "createdAt": "2000-01-01T00:00:00Z",
+            "updatedAt": "2000-01-01T00:00:00Z",
+        },
+    )
+
+    assert response.status_code == 201
+    user = response.json()["user"]
+    assert user["createdBy"] == user["id"]
+    assert user["updatedBy"] == user["id"]
+    assert user["createdAt"] == user["updatedAt"]
+    assert user["createdAt"] != "2000-01-01T00:00:00Z"
 
 
 async def test_email_is_lowercased_and_trimmed(client: AsyncClient) -> None:

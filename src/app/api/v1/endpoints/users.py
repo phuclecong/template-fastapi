@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_admin, get_current_user
+from app.core.audit import touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
@@ -96,7 +97,7 @@ async def update_user_role(
     id: str,
     payload: UpdateRoleRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _admin: Annotated[User, Depends(get_current_admin)],
+    admin: Annotated[User, Depends(get_current_admin)],
 ) -> User:
     """Change a user's Role (admin only); demoting the last admin is blocked."""
     target = await db.get(User, id)
@@ -113,6 +114,7 @@ async def update_user_role(
     # Assign the relationship only; flushing synchronizes ``role_id`` so the response
     # reflects both the new identity and the embedded Role summary.
     target.role = new_role
+    touch(target, admin.id)
     await db.flush()
     return target
 
