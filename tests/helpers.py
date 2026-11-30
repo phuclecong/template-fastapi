@@ -45,7 +45,7 @@ async def create_deleted_user(
     email: str = "deleted@example.com",
     user_id: str = "user-deleted",
 ) -> str:
-    """Insert a Deleted Member directly; Users have no soft-delete endpoint yet."""
+    """Insert a Deleted Member directly for setup; User soft-delete exists via HTTP."""
     user = User(
         id=user_id,
         name=name,

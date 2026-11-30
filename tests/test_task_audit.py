@@ -155,27 +155,29 @@ async def test_bulk_update_by_admin_records_admin_as_last_updater(
 
 
 async def test_bulk_update_touches_only_updated_tasks(client: AsyncClient) -> None:
-    owner = await _register(client, email="owner@example.com")
+    assignee_user = await _register(client, email="owner@example.com")
     other = await _register(client, email="other@example.com")
-    own = await _create_task(client, token=owner["accessToken"], assigneeId=owner["user"]["id"])
+    own = await _create_task(
+        client, token=assignee_user["accessToken"], assigneeId=assignee_user["user"]["id"]
+    )
     theirs = await _create_task(client, token=other["accessToken"], assigneeId=other["user"]["id"])
 
     response = await client.patch(
         "/api/v1/tasks/bulk",
         json={"ids": [own["id"], theirs["id"]], "priority": "high"},
-        headers=_auth(owner["accessToken"]),
+        headers=_auth(assignee_user["accessToken"]),
     )
 
     assert response.status_code == 200
     assert response.json()["updated"] == 1
 
     own_after = (
-        await client.get(f"/api/v1/tasks/{own['id']}", headers=_auth(owner["accessToken"]))
+        await client.get(f"/api/v1/tasks/{own['id']}", headers=_auth(assignee_user["accessToken"]))
     ).json()
     theirs_after = (
         await client.get(f"/api/v1/tasks/{theirs['id']}", headers=_auth(other["accessToken"]))
     ).json()
-    assert own_after["updatedBy"] == owner["user"]["id"]
+    assert own_after["updatedBy"] == assignee_user["user"]["id"]
     assert _instant(own_after["updatedAt"]) > _instant(own["createdAt"])
     assert theirs_after["updatedBy"] == other["user"]["id"]
     assert theirs_after["updatedAt"] == theirs["updatedAt"]

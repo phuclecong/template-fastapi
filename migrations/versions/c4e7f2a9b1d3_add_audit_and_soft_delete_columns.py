@@ -92,6 +92,15 @@ def downgrade() -> None:
     op.drop_index("ix_roles_title_lower", table_name="roles")
     op.drop_index("ix_users_email", table_name="users")
 
+    # The pre-soft-delete schema cannot represent Deleted rows and requires global
+    # uniqueness, so rows reusing a Deleted identifier would block the unique
+    # indexes recreated below. Purge them while ``deleted_at`` still exists. Delete
+    # users first: sessions cascade and the users/roles/tasks audit FKs plus the
+    # task assignee FK are SET NULL. Then roles, then tasks, so every delete is
+    # valid under enforced foreign keys on PostgreSQL.
+    for table in ("users", "roles", "tasks"):
+        op.execute(sa.text(f"DELETE FROM {table} WHERE deleted_at IS NOT NULL"))
+
     for table in DOMAIN_TABLES:
         with op.batch_alter_table(table) as batch:
             for column in ACTOR_COLUMNS:
