@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.audit import live
 from app.core.config import Settings
 from app.core.security import hash_password, validate_password
 from app.models.role import (
@@ -83,7 +84,7 @@ async def seed_admin(
     validate_password(password)
 
     async with session_factory() as session:
-        existing = await session.scalar(select(User).where(User.email == email))
+        existing = await session.scalar(select(User).where(User.email == email, live(User)))
         if existing is not None:
             return
 

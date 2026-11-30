@@ -23,6 +23,11 @@ paths:
       tags: [auth]
       operationId: register
       summary: Register a new account
+      description: >-
+        Creates a new Member and starts a session. Email uniqueness applies to
+        live Users only: registering the email of a Deleted account creates a
+        brand-new User identity rather than reviving the old row, while the
+        email of a live User still returns 409.
       security: []
       requestBody:
         required: true
@@ -49,6 +54,9 @@ paths:
       tags: [auth]
       operationId: login
       summary: Log in with email and password
+      description: >-
+        Starts a session for a live User with valid credentials. A Deleted User
+        cannot log in and receives 401.
       security: []
       requestBody:
         required: true
@@ -75,6 +83,9 @@ paths:
       tags: [auth]
       operationId: refresh
       summary: Exchange a refresh token for a new access token
+      description: >-
+        Rotates a refresh token for a live User. Deleting a User revokes all of
+        their active sessions, so a Deleted User's refresh returns 401.
       security: []
       requestBody:
         required: true
@@ -117,7 +128,7 @@ paths:
         carries the ids of the Tasks that changed; clients treat it as an
         invalidation signal and refetch the authoritative data. The access token
         travels as a query parameter because `EventSource` cannot set an
-        `Authorization` header.
+        `Authorization` header. A Deleted User's token is rejected with 401.
       security: []
       parameters:
         - name: channel
@@ -154,6 +165,9 @@ paths:
       tags: [users]
       operationId: listUsers
       summary: List all users
+      description: >-
+        Lists live Users only. Deleted Users are excluded from both the results
+        and `x-total-count`.
       parameters:
         - name: q
           in: query
@@ -191,7 +205,7 @@ paths:
           description: List of users.
           headers:
             x-total-count:
-              description: Total number of users matching the filters before pagination.
+              description: Total number of live users matching the filters before pagination.
               schema:
                 type: integer
           content:
@@ -208,6 +222,9 @@ paths:
       tags: [users]
       operationId: getCurrentUser
       summary: Get the authenticated user's profile
+      description: >-
+        Returns the live authenticated User. A Deleted User's access token is
+        rejected with 401.
       responses:
         "200":
           description: The authenticated user.
@@ -224,7 +241,8 @@ paths:
       operationId: updateUserRole
       summary: Change a user's role (admin only)
       description: >-
-        Assigns a live, active Role. A Deleted Role cannot be assigned and is
+        Changes the Role held by a live User; a Deleted User returns 404.
+        Assigns a live, active Role: a Deleted Role cannot be assigned and is
         rejected with 400. Demoting the last Administrator is forbidden.
       parameters:
         - name: id
@@ -259,6 +277,14 @@ paths:
       tags: [users]
       operationId: deleteUser
       summary: Delete a user (admin only)
+      description: >-
+        Soft-deletes a live User. The account disappears from user reads and
+        counts, all of its active sessions are revoked, and its Tasks are
+        unassigned (not deleted). The Deleted User's access token, login, and
+        refresh return 401; GET, PATCH, and repeated DELETE on the User return
+        404. An admin cannot delete their own account or the last live
+        Administrator. The Deleted email can be registered again as a new
+        identity.
       parameters:
         - name: id
           in: path
@@ -267,7 +293,7 @@ paths:
             type: string
       responses:
         "204":
-          description: Deleted.
+          description: Deleted (soft-deleted).
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
