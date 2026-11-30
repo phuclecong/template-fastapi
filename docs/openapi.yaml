@@ -234,6 +234,32 @@ paths:
                 $ref: "#/components/schemas/User"
         "401":
           $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [users]
+      operationId: updateCurrentUser
+      summary: Update the authenticated user's profile
+      description: >-
+        Updates the authenticated User's own name. The name is trimmed and must
+        be between 1 and 100 characters. Email is deliberately not accepted;
+        changing it is a separate contract change. A Deleted User's access token
+        is rejected with 401.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: The updated authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /users/{id}/role:
     patch:
@@ -998,7 +1024,17 @@ components:
       enum: [active, inactive]
     Role:
       type: object
-      required: [id, title, description, status, createdAt, updatedAt, createdBy, updatedBy]
+      required:
+        [
+          id,
+          title,
+          description,
+          status,
+          createdAt,
+          updatedAt,
+          createdBy,
+          updatedBy,
+        ]
       properties:
         id:
           type: string
@@ -1249,7 +1285,18 @@ components:
           $ref: "#/components/schemas/RoleStatus"
     User:
       type: object
-      required: [id, name, email, roleId, role, createdAt, updatedAt, createdBy, updatedBy]
+      required:
+        [
+          id,
+          name,
+          email,
+          roleId,
+          role,
+          createdAt,
+          updatedAt,
+          createdBy,
+          updatedBy,
+        ]
       properties:
         id:
           type: string
@@ -1331,6 +1378,17 @@ components:
           type: string
         user:
           $ref: "#/components/schemas/User"
+    UpdateProfileRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: >-
+            The User's display name. Trimmed before validation; an empty or
+            whitespace-only value is rejected with 400.
     UpdateRoleRequest:
       type: object
       required: [roleId]
@@ -1560,7 +1618,16 @@ components:
           description: The target Task id for an update.
         reason:
           type: string
-          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          enum:
+            [
+              duplicate_id,
+              not_found,
+              invalid_title,
+              invalid_status,
+              invalid_priority,
+              unknown_assignee,
+              invalid_due_date,
+            ]
           description: >-
             The stable seven-token reason vocabulary; present only for invalid
             entries.
@@ -1598,7 +1665,16 @@ components:
           description: The Task id for a created or updated row.
         reason:
           type: string
-          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          enum:
+            [
+              duplicate_id,
+              not_found,
+              invalid_title,
+              invalid_status,
+              invalid_priority,
+              unknown_assignee,
+              invalid_due_date,
+            ]
           description: >-
             The stable seven-token reason vocabulary; present only for failed
             entries.

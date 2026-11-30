@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +19,7 @@ from app.models.role import ADMIN_ROLE_ID, Role, RoleStatus
 from app.models.session import Session
 from app.models.task import Task
 from app.models.user import User
-from app.schemas.user import UpdateRoleRequest
+from app.schemas.user import UpdateProfileRequest, UpdateRoleRequest
 from app.schemas.user import User as UserOut
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -29,6 +30,9 @@ _SELF_DELETE_DETAIL = "An admin cannot delete their own account."
 _LAST_ADMIN_DELETE_DETAIL = "Cannot delete the last admin."
 _INVALID_SORT_FIELD_DETAIL = "Unknown sort field."
 _INVALID_ROLE_DETAIL = "No active role exists with the given roleId."
+_MALFORMED_BODY_DETAIL = "The request body is malformed."
+_NAME_REQUIRED_DETAIL = "A name is required."
+_NAME_LENGTH_DETAIL = "The name must be between 1 and 100 characters."
 
 _SORT_KEYS: dict[str, Any] = {
     "name": User.name,
@@ -36,6 +40,29 @@ _SORT_KEYS: dict[str, Any] = {
     "roleId": User.role_id,
     "createdAt": User.created_at,
 }
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    """Parse the JSON body as an object; anything else is a malformed 400."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _MALFORMED_BODY_DETAIL) from None
+    if not isinstance(body, dict):
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _MALFORMED_BODY_DETAIL)
+    return body
+
+
+def _profile_name(body: dict[str, Any]) -> str:
+    """Return the trimmed profile name, mapping every validation failure to a 400."""
+    try:
+        payload = UpdateProfileRequest.model_validate(body)
+    except ValidationError as exc:
+        error_types = {error["type"] for error in exc.errors()}
+        required = error_types & {"missing", "string_type"}
+        detail = _NAME_REQUIRED_DETAIL if required else _NAME_LENGTH_DETAIL
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, detail) from None
+    return payload.name
 
 
 async def _admin_count(db: AsyncSession) -> int:
@@ -52,6 +79,33 @@ async def get_me(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
     """Return the authenticated user's own profile."""
+    return current_user
+
+
+@router.patch(
+    "/me",
+    response_model=UserOut,
+    operation_id="updateCurrentUser",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": UpdateProfileRequest.model_json_schema()}},
+        }
+    },
+)
+async def update_me(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Update the authenticated user's own name; email and Role are read-only.
+
+    The body is parsed by hand so every invalid payload — including malformed JSON
+    and a non-object body — is a 400 (the contract's BadRequest), not a 422.
+    """
+    current_user.name = _profile_name(await _json_object(request))
+    touch(current_user, current_user.id)
+    await db.flush()
     return current_user
 
 
