@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.events import TASKS_CHANNEL, LiveEvent, live_event_bus
 from app.models.task import Priority, Status, Task
-from app.schemas.task import TaskImportRow
 from tests.helpers import PASSWORD, auth, create_admin, create_deleted_user
 
 _EXPORT_URL = "/api/v1/tasks/export"
@@ -494,6 +493,25 @@ async def test_export_publishes_no_events(client: AsyncClient) -> None:
     assert response.status_code == 200
 
 
+async def test_export_streams_the_whole_filtered_view(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, _ = await _register(client)
+    async with session_factory() as db:
+        db.add_all([Task(title=f"Task {index:03d}") for index in range(250)])
+        await db.commit()
+
+    response = await _export(client, token, {"_sort": "title"})
+
+    assert response.status_code == 200
+    titles = _titles(response)
+    assert len(titles) == 250
+    assert titles[0] == "Task 000"
+    assert titles[-1] == "Task 249"
+    assert response.content.endswith(b"\r\n")
+    assert response.content.count(b"\r\n") == 251
+
+
 @pytest.mark.parametrize(
     ("params", "status_code"),
     [
@@ -569,11 +587,22 @@ async def test_export_then_import_round_trip(
     header, data = rows[0], rows[1:]
     assert header == _HEADER
 
-    # The client parses the file into import rows, numbering data lines from 2.
+    # Build raw import rows keyed by the CSV header so `dueDate` survives; a
+    # schema round trip would rename it to `due_date` and the server would ignore it.
     import_rows = [
-        TaskImportRow(line=line, **dict(zip(header, values, strict=True))).model_dump(by_alias=True)
+        {"line": line, **dict(zip(header, values, strict=True))}
         for line, values in enumerate(data, start=2)
     ]
+    by_title = {row["title"]: row for row in import_rows}
+    original_ids = {row["title"]: row["id"] for row in import_rows}
+    assert set(by_title) == {'Comma, "quote"', "Done task", "Blocked task"}
+
+    # Edit values a client would naturally change before applying: a text field,
+    # due dates, and a title. The re-import must actually write them.
+    by_title["Done task"]["description"] = "edited description"
+    by_title["Done task"]["dueDate"] = "2027-01-02T03:04:05Z"
+    by_title["Blocked task"]["dueDate"] = "2027-02-03T04:05:06Z"
+    by_title['Comma, "quote"']["title"] = 'Renamed, "quoted"'
 
     preview = await client.post(
         _IMPORT_URL,
@@ -599,6 +628,37 @@ async def test_export_then_import_round_trip(
         "failed": 0,
     }
 
-    # Re-exporting the same view yields the same seven columns and values.
+    # Re-exporting shows the edits while every other column and both non-todo
+    # statuses survive the round trip (ids prove each row updated the same Task).
     re_exported = await _export(client, token)
-    assert re_exported.content == exported.content
+    assert re_exported.status_code == 200
+    records = {record["title"]: record for record in _records(re_exported)}
+
+    assert set(records) == {'Renamed, "quoted"', "Done task", "Blocked task"}
+    assert records['Renamed, "quoted"'] == {
+        "id": original_ids['Comma, "quote"'],
+        "title": 'Renamed, "quoted"',
+        "description": "multi\nline",
+        "status": "in-progress",
+        "priority": "high",
+        "assignee": "ada@example.com",
+        "dueDate": "2026-06-15T12:00:00Z",
+    }
+    assert records["Done task"] == {
+        "id": original_ids["Done task"],
+        "title": "Done task",
+        "description": "edited description",
+        "status": "done",
+        "priority": "low",
+        "assignee": "ada@example.com",
+        "dueDate": "2027-01-02T03:04:05Z",
+    }
+    assert records["Blocked task"] == {
+        "id": original_ids["Blocked task"],
+        "title": "Blocked task",
+        "description": "",
+        "status": "blocked",
+        "priority": "medium",
+        "assignee": "",
+        "dueDate": "2027-02-03T04:05:06Z",
+    }

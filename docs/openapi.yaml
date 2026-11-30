@@ -464,10 +464,12 @@ paths:
       description: >-
         Classifies parsed CSV rows as create, update, or invalid. With
         `dryRun: true` it returns only the plan and writes nothing; otherwise
-        valid rows are written best-effort and per-row results are returned.
-        Rows with a known id update that Task, rows with an empty or omitted
-        id create one, and an unknown id is a Row failure. Only columns present
-        in a row are written. Limits are 5,000 rows and 5 MB.
+        valid rows are written in file order in a single transaction and
+        per-row results are returned. Per-row validation failures are reported
+        and do not discard the valid rows. Rows with a known id update that
+        Task, rows with an empty or omitted id create one, and an unknown id is
+        a Row failure. Only columns present in a row are written. Limits are
+        5,000 rows and 5 MB.
       requestBody:
         required: true
         content:
@@ -581,7 +583,15 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request body is invalid. Filter validation mirrors the Task
+            list: an unknown `_sort` field or assignee id is a 400, while an
+            invalid `status`, `priority`, `_order`, or a date-only due-date
+            bound is a 422.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
@@ -989,17 +999,7 @@ components:
       enum: [active, inactive]
     Role:
       type: object
-      required:
-        [
-          id,
-          title,
-          description,
-          status,
-          createdAt,
-          updatedAt,
-          createdBy,
-          updatedBy,
-        ]
+      required: [id, title, description, status, createdAt, updatedAt, createdBy, updatedBy]
       properties:
         id:
           type: string
@@ -1250,18 +1250,7 @@ components:
           $ref: "#/components/schemas/RoleStatus"
     User:
       type: object
-      required:
-        [
-          id,
-          name,
-          email,
-          roleId,
-          role,
-          createdAt,
-          updatedAt,
-          createdBy,
-          updatedBy,
-        ]
+      required: [id, name, email, roleId, role, createdAt, updatedAt, createdBy, updatedBy]
       properties:
         id:
           type: string
@@ -1572,7 +1561,10 @@ components:
           description: The target Task id for an update.
         reason:
           type: string
-          description: Why the row is invalid; present only for invalid entries.
+          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          description: >-
+            The stable seven-token reason vocabulary; present only for invalid
+            entries.
     TaskImportPreviewSummary:
       type: object
       required: [create, update, invalid]
@@ -1607,7 +1599,10 @@ components:
           description: The Task id for a created or updated row.
         reason:
           type: string
-          description: Why the row failed; present only for failed entries.
+          enum: [duplicate_id, not_found, invalid_title, invalid_status, invalid_priority, unknown_assignee, invalid_due_date]
+          description: >-
+            The stable seven-token reason vocabulary; present only for failed
+            entries.
     TaskImportApplySummary:
       type: object
       required: [created, updated, failed]
