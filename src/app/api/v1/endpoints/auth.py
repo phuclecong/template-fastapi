@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import enforce_rate_limit, get_current_session_id
+from app.core.audit import stamp_creation
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
@@ -96,6 +97,8 @@ async def register(
         # Backstop for the unique-email constraint under concurrent registration.
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_EMAIL_DETAIL) from None
 
+    # The id is assigned at flush; a self-registered User is its own Audit actor.
+    stamp_creation(user, user.id)
     return await _issue_session_tokens(db, user)
 
 

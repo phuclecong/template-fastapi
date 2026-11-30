@@ -69,6 +69,30 @@ async def test_update_password_returns_204_and_rotates_credentials(client: Async
     assert new_login.status_code == 200
 
 
+async def test_update_password_records_user_as_updater(client: AsyncClient) -> None:
+    registered = await _register(client)
+    before = registered.json()["user"]
+    access_token = registered.json()["accessToken"]
+
+    response = await _update_password(
+        client,
+        access_token=access_token,
+        current_password=_OLD_PASSWORD,
+        new_password=_NEW_PASSWORD,
+    )
+
+    assert response.status_code == 204
+
+    me = await client.get("/api/v1/users/me", headers=_auth(access_token))
+    assert me.status_code == 200
+    after = me.json()
+    assert after["id"] == before["id"]
+    assert after["createdBy"] == before["createdBy"] == before["id"]
+    assert after["updatedBy"] == before["id"]
+    assert after["createdAt"] == before["createdAt"]
+    assert after["updatedAt"] != before["updatedAt"]
+
+
 async def test_update_password_wrong_current_password_returns_400(client: AsyncClient) -> None:
     registered = await _register(client, password=_OLD_PASSWORD)
     access_token = registered.json()["accessToken"]

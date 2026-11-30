@@ -111,7 +111,17 @@ async def test_list_users_returns_all_with_total_count(
         "grace@example.com",
     }
     for user in users:
-        assert set(user) == {"id", "name", "email", "roleId", "role", "createdAt"}
+        assert set(user) == {
+            "id",
+            "name",
+            "email",
+            "roleId",
+            "role",
+            "createdAt",
+            "updatedAt",
+            "createdBy",
+            "updatedBy",
+        }
         assert set(user["role"]) == {"id", "title", "status"}
 
 
@@ -396,6 +406,42 @@ async def test_admin_promotes_member(
         "title": "Administrator",
         "status": "active",
     }
+
+
+async def test_admin_role_change_records_admin_as_updater(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    admin_id = await _create_admin(session_factory)
+    member = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = member.json()["user"]["id"]
+    before = member.json()["user"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    response = await client.patch(
+        f"/api/v1/users/{member_id}/role",
+        json={"roleId": ADMIN_ROLE_ID},
+        headers=_auth(admin_token),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["createdBy"] == member_id
+    assert body["updatedBy"] == admin_id
+    assert body["createdAt"] == before["createdAt"]
+    assert body["updatedAt"] != before["updatedAt"]
+
+
+async def test_directly_created_user_has_null_audit_actors(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+
+    response = await _login(client, email="admin@example.com")
+
+    assert response.status_code == 200
+    user = response.json()["user"]
+    assert user["createdBy"] is None
+    assert user["updatedBy"] is None
 
 
 async def test_admin_assigns_custom_active_role(

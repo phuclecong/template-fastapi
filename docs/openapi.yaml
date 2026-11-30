@@ -1010,7 +1010,7 @@ components:
           $ref: "#/components/schemas/RoleStatus"
     User:
       type: object
-      required: [id, name, email, roleId, role, createdAt]
+      required: [id, name, email, roleId, role, createdAt, updatedAt, createdBy, updatedBy]
       properties:
         id:
           type: string
@@ -1027,6 +1027,19 @@ components:
         createdAt:
           type: string
           format: date-time
+          description: When the User was created; server-managed.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the User was last changed; server-managed.
+        createdBy:
+          type: string
+          nullable: true
+          description: User id of the Audit actor who created the User; server-managed, null for seeded and legacy Users.
+        updatedBy:
+          type: string
+          nullable: true
+          description: User id of the Audit actor who last changed the User; server-managed, null for seeded and legacy Users.
     RegisterRequest:
       type: object
       required: [name, email, password]
