@@ -39,8 +39,24 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
 
-    # Rate limiting on the auth brute-force surface (login/register/refresh),
-    # keyed by client IP per endpoint.
+    # Password reset — the emailed link points at the frontend's reset route.
+    password_reset_token_expire_minutes: int = 30
+    frontend_base_url: str = "http://localhost:5173"
+
+    # Mail delivery for password reset. With SMTP_HOST unset, development logs the
+    # link and production discards it (with a startup warning): the token must
+    # never reach production logs.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    # STARTTLS on a submission port (587); SMTP_USE_TLS for implicit TLS (465).
+    smtp_starttls: bool = True
+    smtp_use_tls: bool = False
+    mail_from: str = "no-reply@example.com"
+
+    # Rate limiting on the auth brute-force surface (login/register/refresh and
+    # the password-reset endpoints), keyed by client IP per endpoint.
     auth_rate_limit_max_attempts: int = 5
     auth_rate_limit_window_seconds: int = 60
 

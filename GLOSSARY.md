@@ -63,3 +63,15 @@ _Avoid_: Bearer token, auth token
 **Refresh token**:
 The credential used to obtain a new access token. Rotated on each use; the old one stops working.
 _Avoid_: Renewal token
+
+**Password change**:
+An authenticated User setting a new password by supplying the current one.
+_Avoid_: Password update, credential rotation
+
+**Password reset**:
+Setting a new password without the current one, after proving control of the account's email address through a Reset token.
+_Avoid_: Password recovery, reset password
+
+**Reset token**:
+A single-use, expiring secret that authorises exactly one Password reset; it is delivered to the account's email address.
+_Avoid_: Recovery code, OTP, reset link

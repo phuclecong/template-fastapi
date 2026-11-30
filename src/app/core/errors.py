@@ -24,6 +24,7 @@ class ErrorCode(StrEnum):
     """The stable set of machine-readable error codes (spec §Cross-cutting)."""
 
     VALIDATION_ERROR = "validation_error"
+    INVALID_TOKEN = "invalid_token"
     UNAUTHORIZED = "unauthorized"
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
@@ -34,6 +35,7 @@ class ErrorCode(StrEnum):
 
 _DEFAULT_TITLES: dict[ErrorCode, str] = {
     ErrorCode.VALIDATION_ERROR: "Validation error",
+    ErrorCode.INVALID_TOKEN: "Invalid token",
     ErrorCode.UNAUTHORIZED: "Unauthorized",
     ErrorCode.FORBIDDEN: "Forbidden",
     ErrorCode.NOT_FOUND: "Not found",

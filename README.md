@@ -35,10 +35,19 @@ Settings are read from environment variables (or a `.env` file). The important o
 | `JWT_SECRET`                    | dev-only placeholder           | HMAC secret for access tokens — set in production   |
 | `ACCESS_TOKEN_EXPIRE_MINUTES`   | `15`                           | JWT access-token lifetime                           |
 | `REFRESH_TOKEN_EXPIRE_DAYS`     | `30`                           | Refresh-session lifetime                            |
+| `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | `30`                     | Reset-token lifetime                                |
+| `FRONTEND_BASE_URL`             | `http://localhost:5173`        | Base URL used to build the emailed reset link       |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | unset / `587` | SMTP delivery for reset emails               |
+| `SMTP_STARTTLS`, `SMTP_USE_TLS` | `true` / `false`               | STARTTLS (587) or implicit TLS (465)                |
+| `MAIL_FROM`                     | `no-reply@example.com`         | From address for reset emails                       |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | unset                          | Seed the first admin at startup (set both together) |
 | `CORS_ORIGINS`                  | localhost Vite dev origins     | Allowed browser origins (JSON array)              |
 
 Run `alembic upgrade head` before starting the app so the seed has its tables.
+
+Password reset emails need `SMTP_*`. Without it, development logs the reset link and
+production answers `202` while discarding the message (logged once at startup), so the
+endpoint never writes a token to production logs.
 
 ## Migrations
 

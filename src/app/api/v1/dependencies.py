@@ -47,6 +47,16 @@ def _require_claim(payload: dict[str, Any], key: str) -> str:
     return value
 
 
+def is_current_password_version(payload: dict[str, Any], user: User) -> bool:
+    """Return whether the token's password version still matches the User's.
+
+    A token minted before the claim existed carries no ``pv`` and reads as zero,
+    matching Users whose password has never been reset.
+    """
+    version = payload.get("pv", 0)
+    return isinstance(version, int) and version == user.password_version
+
+
 async def get_access_token_payload(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> dict[str, Any]:
@@ -66,7 +76,7 @@ async def get_current_user(
     """Resolve the authenticated user from the access token's subject."""
     user_id = _require_claim(payload, "sub")
     user = await get_live(db, User, user_id)
-    if user is None:
+    if user is None or not is_current_password_version(payload, user):
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, INVALID_ACCESS_TOKEN_DETAIL)
     return user
 

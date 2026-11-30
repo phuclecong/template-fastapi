@@ -84,3 +84,38 @@ async def test_refresh_is_rate_limited(client: AsyncClient) -> None:
         json={"refreshToken": "not-a-real-token"},
     )
     _assert_too_many_requests(response)
+
+
+async def test_forgot_password_is_rate_limited(client: AsyncClient) -> None:
+    _install_limiter()
+
+    for _ in range(_LIMIT):
+        response = await client.post(
+            "/api/v1/auth/forgot-password",
+            json={"email": "nobody@example.com"},
+        )
+        assert response.status_code == 202
+
+    response = await client.post(
+        "/api/v1/auth/forgot-password",
+        json={"email": "nobody@example.com"},
+    )
+    _assert_too_many_requests(response)
+
+
+async def test_reset_password_is_rate_limited(client: AsyncClient) -> None:
+    _install_limiter()
+
+    for _ in range(_LIMIT):
+        response = await client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": "not-a-real-token", "newPassword": _PASSWORD},
+        )
+        assert response.status_code == 400
+        assert response.json()["code"] == "invalid_token"
+
+    response = await client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": "not-a-real-token", "newPassword": _PASSWORD},
+    )
+    _assert_too_many_requests(response)

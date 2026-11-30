@@ -118,6 +118,60 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /auth/forgot-password:
+    post:
+      tags: [auth]
+      operationId: forgotPassword
+      summary: Request a Password reset link by email
+      description: >-
+        Always answers 202 without a body for any well-formed address — a live
+        User, an unknown address, or a Deleted account — so the endpoint cannot
+        be used to discover accounts. The Reset token is delivered by email,
+        never in the response body.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "202":
+          description: >-
+            Accepted. The response carries no body whether or not an account
+            exists for the address.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /auth/reset-password:
+    post:
+      tags: [auth]
+      operationId: resetPassword
+      summary: Complete a Password reset with a Reset token
+      description: >-
+        Sets a new password for the User the Reset token authorises and consumes
+        the token. The token is single-use, valid for 30 minutes, and only the
+        newest requested token is accepted. An invalid, expired, used, or
+        superseded token returns 400 with `invalid_token`; a blank password
+        returns 400 with `validation_error`. The response carries no body and
+        never starts a session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: Password reset. The Reset token is consumed.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /events:
     get:
       tags: [events]
@@ -1270,7 +1324,7 @@ components:
           example: No task exists with id 123.
         code:
           type: string
-          description: Stable machine-readable code. One of validation_error, unauthorized, forbidden, not_found, conflict, too_many_requests, internal_error.
+          description: Stable machine-readable code. One of validation_error, invalid_token, unauthorized, forbidden, not_found, conflict, too_many_requests, internal_error.
           example: not_found
     RoleSummary:
       type: object
@@ -1350,6 +1404,23 @@ components:
           type: string
           format: email
         password:
+          type: string
+          format: password
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+    ResetPasswordRequest:
+      type: object
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+          description: The opaque Reset token delivered in the reset link.
+        newPassword:
           type: string
           format: password
     AuthResponse:
