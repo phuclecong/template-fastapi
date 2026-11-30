@@ -10,7 +10,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_user
-from app.core.audit import stamp_creation, touch
+from app.core.audit import live, stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.events import publish_task_event
@@ -69,7 +69,7 @@ async def _get_task_or_404(db: AsyncSession, task_id: str) -> Task:
 
 async def _require_assignee(db: AsyncSession, assignee_id: str) -> None:
     """Raise 400 if no user has ``assignee_id``."""
-    assignee = await db.scalar(select(User).where(User.id == assignee_id))
+    assignee = await db.scalar(select(User).where(User.id == assignee_id, live(User)))
     if assignee is None:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _ASSIGNEE_NOT_FOUND_DETAIL)
 
@@ -156,7 +156,9 @@ async def list_tasks(
         # ``unassigned`` matches a null Assignee; other values must be existing Users.
         user_ids = list(dict.fromkeys(value for value in assignees if value != "unassigned"))
         if user_ids:
-            existing = set((await db.scalars(select(User.id).where(User.id.in_(user_ids)))).all())
+            existing = set(
+                (await db.scalars(select(User.id).where(User.id.in_(user_ids), live(User)))).all()
+            )
             if any(user_id not in existing for user_id in user_ids):
                 raise ProblemDetailError(
                     400, ErrorCode.VALIDATION_ERROR, _ASSIGNEE_NOT_FOUND_DETAIL

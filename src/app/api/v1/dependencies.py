@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import InvalidTokenError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import get_live
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.ratelimit import SlidingWindowRateLimiter, get_auth_rate_limiter
@@ -64,7 +65,7 @@ async def get_current_user(
 ) -> User:
     """Resolve the authenticated user from the access token's subject."""
     user_id = _require_claim(payload, "sub")
-    user = await db.get(User, user_id)
+    user = await get_live(db, User, user_id)
     if user is None:
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, INVALID_ACCESS_TOKEN_DETAIL)
     return user

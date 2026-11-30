@@ -9,11 +9,13 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_admin, get_current_user
-from app.core.audit import touch
+from app.core.audit import get_live, live, mark_deleted, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
+from app.core.time import utcnow
 from app.models.role import ADMIN_ROLE_ID, Role, RoleStatus
+from app.models.session import Session
 from app.models.task import Task
 from app.models.user import User
 from app.schemas.user import UpdateRoleRequest
@@ -39,7 +41,9 @@ _SORT_KEYS: dict[str, Any] = {
 async def _admin_count(db: AsyncSession) -> int:
     """Return the number of users holding the Administrator System Role."""
     return (
-        await db.scalar(select(func.count()).select_from(User).where(User.is_administrator))
+        await db.scalar(
+            select(func.count()).select_from(User).where(User.is_administrator, live(User))
+        )
     ) or 0
 
 
@@ -64,7 +68,7 @@ async def list_users(
     _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
 ) -> list[User]:
     """Return users filtered, sorted, and paginated, with the total in ``x-total-count``."""
-    conditions: list[Any] = []
+    conditions: list[Any] = [live(User)]
     if q is not None:
         pattern = f"%{escape_like(q)}%"
         conditions.append(
@@ -100,7 +104,7 @@ async def update_user_role(
     admin: Annotated[User, Depends(get_current_admin)],
 ) -> User:
     """Change a user's Role (admin only); demoting the last admin is blocked."""
-    target = await db.get(User, id)
+    target = await get_live(db, User, id)
     if target is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _USER_NOT_FOUND_DETAIL)
 
@@ -127,9 +131,11 @@ async def delete_user(
 ) -> Response:
     """Delete a user (admin only); their tasks are unassigned, not deleted.
 
-    An admin cannot delete their own account, nor the last remaining admin.
+    Deletion is soft: the account is hidden from reads and authentication, its
+    active sessions are revoked, and its tasks are unassigned. An admin cannot
+    delete their own account, nor the last remaining admin.
     """
-    target = await db.get(User, id)
+    target = await get_live(db, User, id)
     if target is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _USER_NOT_FOUND_DETAIL)
 
@@ -141,6 +147,13 @@ async def delete_user(
 
     # Unassign the user's tasks before deleting so the FK (ondelete="SET NULL") is
     # honored regardless of backend FK enforcement (SQLite in tests does not enforce).
+    # The update deliberately has no live filter: already-Deleted Tasks are unassigned too.
     await db.execute(update(Task).where(Task.assignee_id == id).values(assignee_id=None))
-    await db.delete(target)
+    # Revoke every active session so the Deleted identity cannot refresh its way back in.
+    await db.execute(
+        update(Session)
+        .where(Session.user_id == id, Session.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    mark_deleted(target, admin.id)
     return Response(status_code=204)

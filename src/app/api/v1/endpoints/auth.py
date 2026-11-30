@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import enforce_rate_limit, get_current_session_id
-from app.core.audit import stamp_creation
+from app.core.audit import get_live, live, stamp_creation
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
@@ -72,7 +72,7 @@ async def register(
     """Create a user holding ``rol_member`` and start a session."""
     email = normalize_email(payload.email)
 
-    existing = await db.scalar(select(User).where(User.email == email))
+    existing = await db.scalar(select(User).where(User.email == email, live(User)))
     if existing is not None:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_EMAIL_DETAIL)
 
@@ -111,7 +111,7 @@ async def login(
     """Start a session for a user with valid email + password."""
     email = normalize_email(payload.email)
 
-    user = await db.scalar(select(User).where(User.email == email))
+    user = await db.scalar(select(User).where(User.email == email, live(User)))
     if user is None or not verify_password(payload.password, user.hashed_password):
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, _INVALID_CREDENTIALS_DETAIL)
 
@@ -156,7 +156,7 @@ async def refresh(
 
     access_token = create_access_token(sub=session.user_id, session_id=session.id)
 
-    user = await db.get(User, session.user_id)
+    user = await get_live(db, User, session.user_id)
     if user is None:
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, _INVALID_REFRESH_TOKEN_DETAIL)
 

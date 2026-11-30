@@ -12,6 +12,7 @@ from jwt.exceptions import InvalidTokenError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.v1.dependencies import INVALID_ACCESS_TOKEN_DETAIL
+from app.core.audit import get_live
 from app.core.database import get_session_factory
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.events import TASKS_CHANNEL, encode_live_event, live_event_bus
@@ -50,7 +51,7 @@ async def get_stream_user(
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, INVALID_ACCESS_TOKEN_DETAIL)
 
     async with session_factory() as session:
-        user = await session.get(User, user_id)
+        user = await get_live(session, User, user_id)
     if user is None:
         raise ProblemDetailError(401, ErrorCode.UNAUTHORIZED, INVALID_ACCESS_TOKEN_DETAIL)
     return user
