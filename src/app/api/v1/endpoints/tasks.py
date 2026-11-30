@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +21,7 @@ from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.events import publish_task_event
 from app.core.text import escape_like
-from app.core.time import to_utc
+from app.core.time import ensure_utc, to_utc
 from app.models.task import Priority, Status, Task
 from app.models.user import User, normalize_email
 from app.schemas.task import (
@@ -52,6 +55,9 @@ _IMPORT_MAX_BODY_BYTES = 5 * 1024 * 1024
 _IMPORT_MAX_TITLE_LENGTH = 255
 _STATUS_VALUES = {value.value for value in Status}
 _PRIORITY_VALUES = {value.value for value in Priority}
+
+# The seven columns shared with import; an exported file can be edited and re-imported.
+_EXPORT_COLUMNS = ("id", "title", "description", "status", "priority", "assignee", "dueDate")
 
 # Sort order is the spec's declared order (docs/openapi.yaml §Status/§Priority), not
 # alphabetical and not the enum declaration order — keep them literal.
@@ -552,6 +558,83 @@ async def list_tasks(
     tasks = list((await db.scalars(statement)).all())
     response.headers["x-total-count"] = str(query.total)
     return tasks
+
+
+def _export_due_date(value: datetime | None) -> str:
+    """Render a due date as a UTC ISO 8601 instant ending in ``Z``, or empty."""
+    if value is None:
+        return ""
+    return ensure_utc(value).isoformat().replace("+00:00", "Z")
+
+
+async def _resolve_assignee_emails(db: AsyncSession, tasks: list[Task]) -> dict[str, str]:
+    """Map each live assignee id on ``tasks`` to its email; missing/Deleted are omitted."""
+    assignee_ids = {task.assignee_id for task in tasks if task.assignee_id is not None}
+    if not assignee_ids:
+        return {}
+    pairs = await db.execute(
+        select(User.id, User.email).where(User.id.in_(assignee_ids), live(User))
+    )
+    return {user_id: email for user_id, email in pairs.all()}
+
+
+@router.get("/export", operation_id="exportTasks")
+async def export_tasks(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _current_user: Annotated[User, Depends(get_current_user)],
+    q: Annotated[str | None, Query()] = None,
+    status: Annotated[list[str] | None, Query()] = None,
+    priority: Annotated[list[str] | None, Query()] = None,
+    assignee_id: Annotated[list[str] | None, Query(alias="assigneeId")] = None,
+    due_date_gte: Annotated[AwareDatetime | None, Query(alias="dueDate_gte")] = None,
+    due_date_lte: Annotated[AwareDatetime | None, Query(alias="dueDate_lte")] = None,
+    _sort: Annotated[str, Query()] = "title",
+    _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
+) -> StreamingResponse:
+    """Export every live task in the filtered view as a seven-column CSV download.
+
+    Shares filter and sort construction with ``listTasks`` so the two cannot drift.
+    ``_start``/``_end`` are deliberately absent: the whole view is exported. Rows are
+    materialized here, before returning the stream, rather than lazily from the
+    request-scoped session.
+    """
+    query = await _build_task_list_query(
+        db,
+        q=q,
+        status=status,
+        priority=priority,
+        assignee_id=assignee_id,
+        due_date_gte=due_date_gte,
+        due_date_lte=due_date_lte,
+        sort=_sort,
+        order=_order,
+    )
+
+    statement = select(Task).where(*query.conditions).order_by(query.order_by, Task.id)
+    tasks = list((await db.scalars(statement)).all())
+    emails = await _resolve_assignee_emails(db, tasks)
+
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
+    writer.writerow(_EXPORT_COLUMNS)
+    for task in tasks:
+        writer.writerow(
+            [
+                task.id,
+                task.title,
+                task.description if task.description is not None else "",
+                task.status,
+                task.priority if task.priority is not None else "",
+                emails.get(task.assignee_id, "") if task.assignee_id is not None else "",
+                _export_due_date(task.due_date),
+            ]
+        )
+
+    return StreamingResponse(
+        iter([buffer.getvalue().encode("utf-8")]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="tasks.csv"'},
+    )
 
 
 @router.post("", status_code=201, response_model=TaskOut, operation_id="createTask")
