@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_user
+from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_admin, get_current_user
 from app.core.audit import get_live, live, mark_deleted, stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
@@ -18,12 +20,21 @@ from app.core.events import publish_task_event
 from app.core.text import escape_like
 from app.core.time import to_utc
 from app.models.task import Priority, Status, Task
-from app.models.user import User
+from app.models.user import User, normalize_email
 from app.schemas.task import (
     BulkFailure,
+    ImportReason,
     TaskBulkUpdateRequest,
     TaskBulkUpdateResponse,
     TaskCreateRequest,
+    TaskImportApplyResponse,
+    TaskImportApplySummary,
+    TaskImportPlanEntry,
+    TaskImportPreviewResponse,
+    TaskImportPreviewSummary,
+    TaskImportRequest,
+    TaskImportResultEntry,
+    TaskImportRow,
     TaskUpdateRequest,
 )
 from app.schemas.task import Task as TaskOut
@@ -35,6 +46,12 @@ _BORN_DONE_DETAIL = "A task cannot be created with status done."
 _ASSIGNEE_NOT_FOUND_DETAIL = "No user exists with the given assigneeId."
 _INVALID_STATUS_TRANSITION_DETAIL = "Invalid status transition."
 _INVALID_SORT_FIELD_DETAIL = "Unknown sort field."
+_IMPORT_BODY_TOO_LARGE_DETAIL = "The request body must not exceed 5 MB."
+
+_IMPORT_MAX_BODY_BYTES = 5 * 1024 * 1024
+_IMPORT_MAX_TITLE_LENGTH = 255
+_STATUS_VALUES = {value.value for value in Status}
+_PRIORITY_VALUES = {value.value for value in Priority}
 
 # Sort order is the spec's declared order (docs/openapi.yaml §Status/§Priority), not
 # alphabetical and not the enum declaration order — keep them literal.
@@ -124,6 +141,304 @@ def _apply_status_transition(task: Task, new_status: Status) -> None:
         return
 
     raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_STATUS_TRANSITION_DETAIL)
+
+
+@dataclass
+class _ImportDecision:
+    """The shared classification of one import row, used by preview and apply."""
+
+    line: int
+    action: Literal["create", "update", "invalid"]
+    task: Task | None = None
+    reason: ImportReason | None = None
+    values: dict[str, Any] = field(default_factory=dict)
+
+
+async def _enforce_import_body_limit(request: Request) -> None:
+    """Reject a raw import body over 5 MB with ``400 validation_error``."""
+    body = await request.body()
+    if len(body) > _IMPORT_MAX_BODY_BYTES:
+        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _IMPORT_BODY_TOO_LARGE_DETAIL)
+
+
+def _parse_import_due_date(value: str) -> datetime | None:
+    """Parse an ISO 8601 instant carrying ``Z`` or an offset; normalize to UTC.
+
+    A date-only or offset-less value is not an instant and returns ``None``.
+    """
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _resolve_import_columns(
+    row: TaskImportRow, *, is_create: bool, assignees: dict[str, str]
+) -> dict[str, Any] | ImportReason:
+    """Resolve the columns present on ``row`` to ORM values, or the invalid reason.
+
+    Trimming only decides whether a cell is empty; values are otherwise stored
+    verbatim and enums must match exactly. Absent create columns take their default.
+    """
+    present = row.model_fields_set
+    values: dict[str, Any] = {}
+
+    if "title" in present:
+        title = row.title
+        if title is None or not title.strip() or len(title) > _IMPORT_MAX_TITLE_LENGTH:
+            return ImportReason.INVALID_TITLE
+        values["title"] = title
+    elif is_create:
+        return ImportReason.INVALID_TITLE
+
+    if "description" in present:
+        description = row.description
+        values["description"] = (
+            None if description is None or not description.strip() else description
+        )
+
+    if "status" in present:
+        status = row.status
+        if status is None or not status.strip():
+            if is_create:
+                values["status"] = Status.TODO.value
+            else:
+                return ImportReason.INVALID_STATUS
+        elif status not in _STATUS_VALUES:
+            return ImportReason.INVALID_STATUS
+        else:
+            values["status"] = status
+    elif is_create:
+        values["status"] = Status.TODO.value
+
+    if "priority" in present:
+        priority = row.priority
+        if priority is None or not priority.strip():
+            values["priority"] = None
+        elif priority not in _PRIORITY_VALUES:
+            return ImportReason.INVALID_PRIORITY
+        else:
+            values["priority"] = priority
+
+    if "assignee" in present:
+        assignee = row.assignee
+        if assignee is None or not assignee.strip():
+            values["assignee_id"] = None
+        else:
+            user_id = assignees.get(normalize_email(assignee))
+            if user_id is None:
+                return ImportReason.UNKNOWN_ASSIGNEE
+            values["assignee_id"] = user_id
+
+    if "due_date" in present:
+        due_date = row.due_date
+        if due_date is None or not due_date.strip():
+            values["due_date"] = None
+        else:
+            parsed = _parse_import_due_date(due_date)
+            if parsed is None:
+                return ImportReason.INVALID_DUE_DATE
+            values["due_date"] = parsed
+
+    return values
+
+
+def _classify_import_row(
+    row: TaskImportRow,
+    row_id: str,
+    duplicates: set[str],
+    tasks: dict[str, Task],
+    assignees: dict[str, str],
+) -> _ImportDecision:
+    """Classify one row as create, update, or invalid."""
+    if row_id and row_id in duplicates:
+        return _ImportDecision(row.line, "invalid", reason=ImportReason.DUPLICATE_ID)
+    task = tasks.get(row_id) if row_id else None
+    if row_id and task is None:
+        return _ImportDecision(row.line, "invalid", reason=ImportReason.NOT_FOUND)
+    values = _resolve_import_columns(row, is_create=task is None, assignees=assignees)
+    if isinstance(values, ImportReason):
+        return _ImportDecision(row.line, "invalid", reason=values)
+    return _ImportDecision(
+        row.line, "create" if task is None else "update", task=task, values=values
+    )
+
+
+async def _classify_import_rows(
+    db: AsyncSession, rows: list[TaskImportRow]
+) -> list[_ImportDecision]:
+    """The single classification pass shared by preview and apply."""
+    stripped_ids = [(row.id or "").strip() for row in rows]
+    counts = Counter(row_id for row_id in stripped_ids if row_id)
+    duplicates = {row_id for row_id, count in counts.items() if count > 1}
+
+    unique_ids = {row_id for row_id in stripped_ids if row_id and row_id not in duplicates}
+    tasks: dict[str, Task] = {}
+    if unique_ids:
+        loaded = (await db.scalars(select(Task).where(Task.id.in_(unique_ids), live(Task)))).all()
+        tasks = {task.id: task for task in loaded}
+
+    emails = {
+        normalize_email(row.assignee)
+        for row in rows
+        if row.assignee is not None and row.assignee.strip()
+    }
+    assignees: dict[str, str] = {}
+    if emails:
+        pairs = (
+            await db.execute(
+                select(User.id, User.email).where(func.lower(User.email).in_(emails), live(User))
+            )
+        ).all()
+        assignees = {normalize_email(email): user_id for user_id, email in pairs}
+
+    return [
+        _classify_import_row(row, row_id, duplicates, tasks, assignees)
+        for row, row_id in zip(rows, stripped_ids, strict=True)
+    ]
+
+
+def _build_import_preview(decisions: list[_ImportDecision]) -> TaskImportPreviewResponse:
+    """Render the dry-run plan and its create/update/invalid counts."""
+    plan: list[TaskImportPlanEntry] = []
+    create_count = 0
+    update_count = 0
+    invalid_count = 0
+    for decision in decisions:
+        if decision.action == "create":
+            plan.append(TaskImportPlanEntry(line=decision.line, action="create"))
+            create_count += 1
+        elif decision.action == "update":
+            plan.append(
+                TaskImportPlanEntry(
+                    line=decision.line,
+                    action="update",
+                    id=decision.task.id if decision.task is not None else None,
+                )
+            )
+            update_count += 1
+        else:
+            plan.append(
+                TaskImportPlanEntry(
+                    line=decision.line,
+                    action="invalid",
+                    reason=decision.reason.value if decision.reason is not None else None,
+                )
+            )
+            invalid_count += 1
+    return TaskImportPreviewResponse(
+        plan=plan,
+        summary=TaskImportPreviewSummary(
+            create=create_count, update=update_count, invalid=invalid_count
+        ),
+    )
+
+
+def _apply_import_decision(db: AsyncSession, decision: _ImportDecision, actor_id: str) -> Task:
+    """Write one valid row, bypassing the status machine and recording the actor."""
+    values = decision.values
+    if decision.action == "create":
+        status = values["status"]
+        task = Task(
+            title=values["title"],
+            description=values.get("description"),
+            status=status,
+            previous_status=Status.TODO.value if status == Status.BLOCKED.value else None,
+            priority=values.get("priority"),
+            assignee_id=values.get("assignee_id"),
+            due_date=values.get("due_date"),
+        )
+        stamp_creation(task, actor_id)
+        db.add(task)
+        return task
+
+    existing = decision.task
+    assert existing is not None
+    for attribute in ("title", "description", "priority", "assignee_id", "due_date"):
+        if attribute in values:
+            setattr(existing, attribute, values[attribute])
+    if "status" in values:
+        new_status = values["status"]
+        previous = existing.previous_status
+        if new_status == Status.BLOCKED.value:
+            if existing.status in (Status.TODO.value, Status.IN_PROGRESS.value):
+                previous = existing.status
+            elif existing.status != Status.BLOCKED.value:
+                previous = Status.TODO.value
+        else:
+            previous = None
+        existing.status = new_status
+        existing.previous_status = previous
+    touch(existing, actor_id)
+    return existing
+
+
+async def _apply_import(
+    db: AsyncSession, decisions: list[_ImportDecision], actor_id: str
+) -> TaskImportApplyResponse:
+    """Apply valid rows in file order, commit once, then publish the events."""
+    records: list[tuple[int, Literal["created", "updated", "failed"], Task | None, str | None]] = []
+    for decision in decisions:
+        if decision.action == "invalid":
+            reason = decision.reason.value if decision.reason is not None else ""
+            records.append((decision.line, "failed", None, reason))
+            continue
+        task = _apply_import_decision(db, decision, actor_id)
+        status: Literal["created", "updated"] = (
+            "created" if decision.action == "create" else "updated"
+        )
+        records.append((decision.line, status, task, None))
+
+    await db.flush()
+    created_ids = [
+        task.id for _, status, task, _ in records if status == "created" and task is not None
+    ]
+    updated_ids = [
+        task.id for _, status, task, _ in records if status == "updated" and task is not None
+    ]
+    await db.commit()
+    publish_task_event("created", created_ids)
+    publish_task_event("updated", updated_ids)
+
+    results = [
+        TaskImportResultEntry(
+            line=line,
+            status=status,
+            id=task.id if task is not None else None,
+            reason=reason,
+        )
+        for line, status, task, reason in records
+    ]
+    return TaskImportApplyResponse(
+        results=results,
+        summary=TaskImportApplySummary(
+            created=sum(1 for _, status, _, _ in records if status == "created"),
+            updated=sum(1 for _, status, _, _ in records if status == "updated"),
+            failed=sum(1 for _, status, _, _ in records if status == "failed"),
+        ),
+    )
+
+
+@router.post(
+    "/import",
+    response_model=TaskImportPreviewResponse | TaskImportApplyResponse,
+    response_model_exclude_none=True,
+    operation_id="importTasks",
+)
+async def import_tasks(
+    payload: TaskImportRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _body_limit: Annotated[None, Depends(_enforce_import_body_limit)],
+    current_user: Annotated[User, Depends(get_current_admin)],
+) -> TaskImportPreviewResponse | TaskImportApplyResponse:
+    """Preview (dry run) or apply parsed Task CSV rows as an Administrator."""
+    decisions = await _classify_import_rows(db, payload.rows)
+    if payload.dry_run:
+        return _build_import_preview(decisions)
+    return await _apply_import(db, decisions, current_user.id)
 
 
 @dataclass(frozen=True)
