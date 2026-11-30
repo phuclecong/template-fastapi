@@ -376,6 +376,72 @@ def test_migration_creates_partial_unique_indexes(tmp_path: Path) -> None:
     assert "deleted_at is null" in roles_sql.lower()
 
 
+def test_migration_downgrade_drops_deleted_rows_before_restoring_uniqueness(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "reuse-downgrade.db"
+    config = _config(db_path)
+
+    command.upgrade(config, "head")
+
+    # A Deleted row reusing an identifier is representable while soft-delete exists.
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.begin() as connection:
+            _insert_user(connection, "user-live", "shared@example.com")
+            _insert_user(
+                connection,
+                "user-deleted",
+                "shared@example.com",
+                "2025-02-01 00:00:00.000000",
+            )
+            _insert_role(connection, "rol_live", "Editor")
+            _insert_role(connection, "rol_deleted", "editor", "2025-02-01 00:00:00.000000")
+    finally:
+        engine.dispose()
+
+    # Restoring global uniqueness is impossible unless Deleted rows go first.
+    command.downgrade(config, SOFT_DELETE_PARENT)
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as connection:
+            user_ids = [row[0] for row in connection.execute(text("SELECT id FROM users")).all()]
+            role_titles = [
+                row[0]
+                for row in connection.execute(
+                    text("SELECT title FROM roles WHERE id NOT IN ('rol_admin', 'rol_member')")
+                ).all()
+            ]
+
+        # Only the live rows survived the rollback.
+        assert user_ids == ["user-live"]
+        assert role_titles == ["Editor"]
+
+        # Global uniqueness is enforced again for both email and case-insensitive title.
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users "
+                    "(id, name, email, hashed_password, role_id, created_at) "
+                    "VALUES ('user-dup', 'Dup', 'shared@example.com', 'hash', "
+                    "'rol_member', '2025-01-01 00:00:00.000000')"
+                )
+            )
+
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO roles "
+                    "(id, title, description, status, created_at, updated_at) "
+                    "VALUES ('rol_dup', 'EDITOR', NULL, 'active', "
+                    "'2025-01-01 00:00:00.000000', '2025-01-01 00:00:00.000000')"
+                )
+            )
+    finally:
+        engine.dispose()
+
+
 def test_migration_downgrade_restores_global_uniqueness_and_drops_columns(
     tmp_path: Path,
 ) -> None:

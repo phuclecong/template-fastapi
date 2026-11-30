@@ -685,6 +685,30 @@ async def test_admin_deletes_member_and_unassigns_their_tasks(
     assert fetched.json()["assigneeId"] is None
 
 
+async def test_admin_deleting_assignee_advances_task_audit(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    admin_id = await _create_admin(session_factory)
+    member = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = member.json()["user"]["id"]
+    member_token = member.json()["accessToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    created = await _create_task(client, token=member_token, assignee_id=member_id)
+    task_id = created.json()["id"]
+    before = created.json()
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    fetched = await client.get(f"/api/v1/tasks/{task_id}", headers=_auth(admin_token))
+    assert fetched.status_code == 200
+    body = fetched.json()
+    assert body["assigneeId"] is None
+    assert body["updatedBy"] == admin_id
+    assert datetime.fromisoformat(body["updatedAt"]) > datetime.fromisoformat(before["updatedAt"])
+
+
 async def test_member_cannot_delete_user(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -817,6 +841,23 @@ async def test_deleted_user_access_token_login_and_refresh_are_rejected(
     refreshed = await client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token})
     assert refreshed.status_code == 401
     assert refreshed.json()["code"] == "unauthorized"
+
+
+async def test_deleted_user_access_token_cannot_logout(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    registered = await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_id = registered.json()["user"]["id"]
+    member_token = registered.json()["accessToken"]
+    admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
+
+    deleted = await client.delete(f"/api/v1/users/{member_id}", headers=_auth(admin_token))
+    assert deleted.status_code == 204
+
+    logout = await client.post("/api/v1/auth/logout", headers=_auth(member_token))
+    assert logout.status_code == 401
+    assert logout.json()["code"] == "unauthorized"
 
 
 async def test_deleted_admin_is_ignored_by_last_admin_guard(

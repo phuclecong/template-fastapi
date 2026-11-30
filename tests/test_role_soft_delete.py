@@ -44,7 +44,7 @@ async def _assign_role(client: AsyncClient, *, token: str, user_id: str, role_id
 
 
 async def _soft_delete_user(factory: async_sessionmaker[AsyncSession], *, user_id: str) -> None:
-    """Mark a User Deleted directly; user soft-delete has no HTTP path in this ticket."""
+    """Mark a User Deleted directly for setup, bypassing the HTTP delete endpoint."""
     async with factory() as db:
         user = await db.get(User, user_id)
         assert user is not None

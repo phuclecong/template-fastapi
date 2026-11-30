@@ -47,6 +47,10 @@ async def seed_system_roles(
     metadata (never migrated) still has the Administrator and Member Roles.
     """
     async with session_factory() as session:
+        # The id lookup is intentionally unfiltered (no ``live`` predicate): System
+        # Roles cannot be Deleted through the API, and filtering would make a
+        # Deleted row invisible to the check, forcing a primary-key conflict on
+        # reinsertion.
         existing = set(
             (await session.scalars(select(Role.id).where(Role.id.in_(SYSTEM_ROLE_IDS)))).all()
         )

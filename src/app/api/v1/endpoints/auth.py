@@ -10,7 +10,11 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.dependencies import enforce_rate_limit, get_current_session_id
+from app.api.v1.dependencies import (
+    enforce_rate_limit,
+    get_current_session_id,
+    get_current_user,
+)
 from app.core.audit import get_live, live, stamp_creation
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -76,7 +80,7 @@ async def register(
     if existing is not None:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _DUPLICATE_EMAIL_DETAIL)
 
-    member_role = await db.get(Role, MEMBER_ROLE_ID)
+    member_role = await get_live(db, Role, MEMBER_ROLE_ID)
     if member_role is None:
         raise ProblemDetailError(
             500,
@@ -170,6 +174,7 @@ async def refresh(
 @router.post("/logout", status_code=204, operation_id="logout")
 async def logout(
     session_id: Annotated[str, Depends(get_current_session_id)],
+    _current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Revoke the session identified by the access token (idempotent)."""

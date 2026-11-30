@@ -147,8 +147,14 @@ async def delete_user(
 
     # Unassign the user's tasks before deleting so the FK (ondelete="SET NULL") is
     # honored regardless of backend FK enforcement (SQLite in tests does not enforce).
-    # The update deliberately has no live filter: already-Deleted Tasks are unassigned too.
-    await db.execute(update(Task).where(Task.assignee_id == id).values(assignee_id=None))
+    # The update deliberately has no live filter: already-Deleted Tasks are unassigned
+    # too. The acting admin becomes the last writer so the surviving rows' audit
+    # reflects who changed them.
+    await db.execute(
+        update(Task)
+        .where(Task.assignee_id == id)
+        .values(assignee_id=None, updated_at=utcnow(), updated_by=admin.id)
+    )
     # Revoke every active session so the Deleted identity cannot refresh its way back in.
     await db.execute(
         update(Session)
