@@ -456,6 +456,42 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /tasks/import:
+    post:
+      tags: [tasks]
+      operationId: importTasks
+      summary: Preview or apply a Task CSV import (administrators only)
+      description: >-
+        Classifies parsed CSV rows as create, update, or invalid. With
+        `dryRun: true` it returns only the plan and writes nothing; otherwise
+        valid rows are written best-effort and per-row results are returned.
+        Rows with a known id update that Task, rows with an empty or omitted
+        id create one, and an unknown id is a Row failure. Only columns present
+        in a row are written. Limits are 5,000 rows and 5 MB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskImportRequest"
+      responses:
+        "200":
+          description: >-
+            The Import preview plan for a dry run, or the per-row results of
+            an apply.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TaskImportPreviewResponse"
+                  - $ref: "#/components/schemas/TaskImportApplyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /tasks/{id}:
     get:
       tags: [tasks]
@@ -860,7 +896,17 @@ components:
       enum: [active, inactive]
     Role:
       type: object
-      required: [id, title, description, status, createdAt, updatedAt, createdBy, updatedBy]
+      required:
+        [
+          id,
+          title,
+          description,
+          status,
+          createdAt,
+          updatedAt,
+          createdBy,
+          updatedBy,
+        ]
       properties:
         id:
           type: string
@@ -1111,7 +1157,18 @@ components:
           $ref: "#/components/schemas/RoleStatus"
     User:
       type: object
-      required: [id, name, email, roleId, role, createdAt, updatedAt, createdBy, updatedBy]
+      required:
+        [
+          id,
+          name,
+          email,
+          roleId,
+          role,
+          createdAt,
+          updatedAt,
+          createdBy,
+          updatedBy,
+        ]
       properties:
         id:
           type: string
@@ -1345,6 +1402,129 @@ components:
           type: string
         reason:
           type: string
+    TaskImportRequest:
+      type: object
+      required: [dryRun, rows]
+      properties:
+        dryRun:
+          type: boolean
+          description: When true, classify the rows and return the plan without writing.
+        rows:
+          type: array
+          maxItems: 5000
+          description: >-
+            Parsed CSV rows. Each row carries its 1-based line number and only
+            the columns present in the header.
+          items:
+            $ref: "#/components/schemas/TaskImportRow"
+    TaskImportRow:
+      type: object
+      required: [line]
+      properties:
+        line:
+          type: integer
+          minimum: 1
+          description: The row's 1-based line in the CSV file.
+        id:
+          type: string
+          description: >-
+            An empty or omitted id creates a Task; a known id updates it; an
+            unknown id is a Row failure. Duplicate ids make every occurrence
+            invalid.
+        title:
+          type: string
+          description: Required and non-empty; an empty title is a Row failure.
+        description:
+          type: string
+          description: An empty cell clears the field.
+        status:
+          type: string
+          description: >-
+            An exact lowercase Status. An empty cell takes `todo` on a create
+            but is a Row failure on an update.
+        priority:
+          type: string
+          description: An exact lowercase Priority; an empty cell clears it.
+        assignee:
+          type: string
+          description: >-
+            The Assignee's email; an unknown email is a Row failure and an
+            empty cell means unassigned.
+        dueDate:
+          type: string
+          description: >-
+            An ISO 8601 date-time with `Z` or an offset; an empty cell clears
+            it.
+    TaskImportPreviewResponse:
+      type: object
+      required: [plan, summary]
+      properties:
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskImportPlanEntry"
+        summary:
+          $ref: "#/components/schemas/TaskImportPreviewSummary"
+    TaskImportPlanEntry:
+      type: object
+      required: [line, action]
+      properties:
+        line:
+          type: integer
+        action:
+          type: string
+          enum: [create, update, invalid]
+        id:
+          type: string
+          description: The target Task id for an update.
+        reason:
+          type: string
+          description: Why the row is invalid; present only for invalid entries.
+    TaskImportPreviewSummary:
+      type: object
+      required: [create, update, invalid]
+      properties:
+        create:
+          type: integer
+        update:
+          type: integer
+        invalid:
+          type: integer
+    TaskImportApplyResponse:
+      type: object
+      required: [results, summary]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskImportResultEntry"
+        summary:
+          $ref: "#/components/schemas/TaskImportApplySummary"
+    TaskImportResultEntry:
+      type: object
+      required: [line, status]
+      properties:
+        line:
+          type: integer
+        status:
+          type: string
+          enum: [created, updated, failed]
+        id:
+          type: string
+          description: The Task id for a created or updated row.
+        reason:
+          type: string
+          description: Why the row failed; present only for failed entries.
+    TaskImportApplySummary:
+      type: object
+      required: [created, updated, failed]
+      properties:
+        created:
+          type: integer
+        updated:
+          type: integer
+        failed:
+          type: integer
     PasswordUpdateRequest:
       type: object
       required: [currentPassword, newPassword]
