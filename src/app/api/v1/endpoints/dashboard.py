@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_user
+from app.core.audit import live
 from app.core.database import get_db
 from app.core.time import utcnow
 from app.models.task import Priority, Status, Task
@@ -38,7 +39,9 @@ async def get_dashboard_summary(
     """Return totals, distributions, and the busiest assignees for the whole board."""
     now = utcnow()
 
-    status_rows = (await db.execute(select(Task.status, func.count()).group_by(Task.status))).all()
+    status_rows = (
+        await db.execute(select(Task.status, func.count()).where(live(Task)).group_by(Task.status))
+    ).all()
     status_counts = {str(status): count for status, count in status_rows}
 
     total = sum(status_counts.values())
@@ -50,6 +53,7 @@ async def get_dashboard_summary(
             select(func.count())
             .select_from(Task)
             .where(
+                live(Task),
                 Task.status != Status.DONE.value,
                 Task.due_date.is_not(None),
                 Task.due_date < now,
@@ -59,7 +63,9 @@ async def get_dashboard_summary(
     completion_rate = done / total if total else 0.0
 
     priority_rows = (
-        await db.execute(select(Task.priority, func.count()).group_by(Task.priority))
+        await db.execute(
+            select(Task.priority, func.count()).where(live(Task)).group_by(Task.priority)
+        )
     ).all()
     priority_counts = {priority: count for priority, count in priority_rows}
 
@@ -67,6 +73,7 @@ async def get_dashboard_summary(
         await db.execute(
             select(Task.assignee_id, User.name, func.count().label("task_count"))
             .join(User, User.id == Task.assignee_id)
+            .where(live(Task), live(User))
             .group_by(Task.assignee_id, User.name)
             .order_by(
                 func.count().desc(),
@@ -77,7 +84,9 @@ async def get_dashboard_summary(
         )
     ).all()
     unassigned_count = (
-        await db.scalar(select(func.count()).select_from(Task).where(Task.assignee_id.is_(None)))
+        await db.scalar(
+            select(func.count()).select_from(Task).where(Task.assignee_id.is_(None), live(Task))
+        )
     ) or 0
 
     by_assignee = [

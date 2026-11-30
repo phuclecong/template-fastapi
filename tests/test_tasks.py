@@ -4,9 +4,11 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.helpers import PASSWORD as _PASSWORD
 from tests.helpers import auth as _auth
+from tests.helpers import create_deleted_user as _create_deleted_user
 
 
 async def _token_and_user(
@@ -139,6 +141,22 @@ async def test_create_task_with_unknown_assignee_returns_400(client: AsyncClient
             "title": "No such assignee",
             "assigneeId": "00000000-0000-0000-0000-000000000000",
         },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
+
+
+async def test_create_task_with_deleted_assignee_returns_400(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, _ = await _token_and_user(client)
+    deleted_id = await _create_deleted_user(session_factory)
+
+    response = await _create(
+        client,
+        token=token,
+        json={"title": "No such assignee", "assigneeId": deleted_id},
     )
 
     assert response.status_code == 400

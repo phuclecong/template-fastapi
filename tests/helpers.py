@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import hash_password
-from app.models.role import ADMIN_ROLE_ID
+from app.models.role import ADMIN_ROLE_ID, MEMBER_ROLE_ID
 from app.models.user import User
 
 PASSWORD = "correct horse battery staple"
@@ -29,6 +31,28 @@ async def create_admin(
         email=email,
         hashed_password=hash_password(PASSWORD),
         role_id=ADMIN_ROLE_ID,
+    )
+    async with factory() as db:
+        db.add(user)
+        await db.commit()
+        return user.id
+
+
+async def create_deleted_user(
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    name: str = "Deleted User",
+    email: str = "deleted@example.com",
+    user_id: str = "user-deleted",
+) -> str:
+    """Insert a Deleted Member directly; Users have no soft-delete endpoint yet."""
+    user = User(
+        id=user_id,
+        name=name,
+        email=email,
+        hashed_password=hash_password(PASSWORD),
+        role_id=MEMBER_ROLE_ID,
+        deleted_at=datetime.now(UTC),
     )
     async with factory() as db:
         db.add(user)

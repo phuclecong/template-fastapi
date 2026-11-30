@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models.task import Priority, Status, Task
 from tests.helpers import PASSWORD as _PASSWORD
 from tests.helpers import auth as _auth
+from tests.helpers import create_deleted_user as _create_deleted_user
 
 
 async def _token_and_user(
@@ -38,14 +39,16 @@ async def _seed_task(
     priority: str | None = None,
     assignee_id: str | None = None,
     due_date: datetime | None = None,
+    deleted_at: datetime | None = None,
 ) -> str:
-    """Insert a task directly; the only way to seed a ``done`` task (no HTTP birth path)."""
+    """Insert a task directly; the only way to seed a ``done`` or Deleted task."""
     task = Task(
         title=title,
         status=status,
         priority=priority,
         assignee_id=assignee_id,
         due_date=due_date,
+        deleted_at=deleted_at,
     )
     async with factory() as db:
         db.add(task)
@@ -63,6 +66,34 @@ async def test_list_returns_all_tasks_with_total_count(client: AsyncClient) -> N
     assert response.status_code == 200
     assert response.headers["x-total-count"] == "3"
     assert {task["title"] for task in response.json()} == {"First", "Second", "Third"}
+
+
+async def test_list_excludes_deleted_tasks_and_total_count(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, _ = await _token_and_user(client)
+    await _seed_task(session_factory, title="Live")
+    await _seed_task(session_factory, title="Gone", deleted_at=datetime.now(UTC))
+
+    response = await client.get("/api/v1/tasks", headers=_auth(token))
+
+    assert response.status_code == 200
+    assert response.headers["x-total-count"] == "1"
+    assert [task["title"] for task in response.json()] == ["Live"]
+
+
+async def test_list_rejects_deleted_assignee(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    token, _ = await _token_and_user(client)
+    deleted_id = await _create_deleted_user(session_factory)
+
+    response = await client.get(
+        "/api/v1/tasks", params={"assigneeId": deleted_id}, headers=_auth(token)
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
 
 
 async def test_list_filters_by_q_case_insensitively(client: AsyncClient) -> None:

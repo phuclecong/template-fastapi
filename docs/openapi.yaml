@@ -277,6 +277,9 @@ paths:
       tags: [tasks]
       operationId: listTasks
       summary: List all tasks
+      description: >-
+        Returns live tasks only. Deleted Tasks are excluded from the result and
+        from `x-total-count`.
       parameters:
         - name: q
           in: query
@@ -357,7 +360,9 @@ paths:
           description: List of tasks.
           headers:
             x-total-count:
-              description: Total number of tasks matching the filters before pagination.
+              description: >-
+                Total number of live tasks matching the filters before pagination.
+                Deleted Tasks are excluded.
               schema:
                 type: integer
           content:
@@ -418,6 +423,9 @@ paths:
       tags: [tasks]
       operationId: getTask
       summary: Get a task by id
+      description: >-
+        Returns a live task. A Deleted Task is treated as nonexistent and
+        returns 404.
       parameters:
         - name: id
           in: path
@@ -439,6 +447,8 @@ paths:
       tags: [tasks]
       operationId: updateTask
       summary: Update a task (members may only update their own tasks)
+      description: >-
+        Updates a live task. A Deleted Task returns 404 and cannot be mutated.
       parameters:
         - name: id
           in: path
@@ -470,6 +480,10 @@ paths:
       tags: [tasks]
       operationId: deleteTask
       summary: Delete a task (members may only delete their own tasks)
+      description: >-
+        Soft-deletes a live task. The Task is excluded from all reads, lists,
+        totals, and dashboard aggregates. Deleting an already Deleted Task
+        returns 404.
       parameters:
         - name: id
           in: path
@@ -478,7 +492,7 @@ paths:
             type: string
       responses:
         "204":
-          description: Deleted.
+          description: Soft-deleted. The task is excluded from all reads and aggregates.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

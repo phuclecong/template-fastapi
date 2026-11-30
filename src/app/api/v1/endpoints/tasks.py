@@ -10,7 +10,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_user
-from app.core.audit import stamp_creation, touch
+from app.core.audit import get_live, live, mark_deleted, stamp_creation, touch
 from app.core.database import get_db
 from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.events import publish_task_event
@@ -60,16 +60,16 @@ def _validated_values(values: list[str] | None, allowed: set[str], field: str) -
 
 
 async def _get_task_or_404(db: AsyncSession, task_id: str) -> Task:
-    """Return the task with ``task_id``, or raise 404."""
-    task = await db.get(Task, task_id)
+    """Return the live task with ``task_id``, or raise 404 (Deleted counts as absent)."""
+    task = await get_live(db, Task, task_id)
     if task is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _TASK_NOT_FOUND_DETAIL)
     return task
 
 
 async def _require_assignee(db: AsyncSession, assignee_id: str) -> None:
-    """Raise 400 if no user has ``assignee_id``."""
-    assignee = await db.scalar(select(User).where(User.id == assignee_id))
+    """Raise 400 unless a live user has ``assignee_id`` (Deleted counts as absent)."""
+    assignee = await db.scalar(select(User).where(User.id == assignee_id, live(User)))
     if assignee is None:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _ASSIGNEE_NOT_FOUND_DETAIL)
 
@@ -142,7 +142,7 @@ async def list_tasks(
     _order: Annotated[Literal["asc", "desc"], Query()] = "asc",
 ) -> list[Task]:
     """Return tasks filtered, sorted, and paginated, with the total in ``x-total-count``."""
-    conditions: list[Any] = []
+    conditions: list[Any] = [live(Task)]
     if q is not None:
         conditions.append(Task.title.ilike(f"%{escape_like(q)}%", escape="\\"))
     statuses = _validated_values(status, {value.value for value in Status}, "status")
@@ -156,7 +156,9 @@ async def list_tasks(
         # ``unassigned`` matches a null Assignee; other values must be existing Users.
         user_ids = list(dict.fromkeys(value for value in assignees if value != "unassigned"))
         if user_ids:
-            existing = set((await db.scalars(select(User.id).where(User.id.in_(user_ids)))).all())
+            existing = set(
+                (await db.scalars(select(User.id).where(User.id.in_(user_ids), live(User)))).all()
+            )
             if any(user_id not in existing for user_id in user_ids):
                 raise ProblemDetailError(
                     400, ErrorCode.VALIDATION_ERROR, _ASSIGNEE_NOT_FOUND_DETAIL
@@ -248,7 +250,7 @@ async def bulk_update_tasks(
             continue
         seen.add(task_id)
 
-        task = await db.get(Task, task_id)
+        task = await get_live(db, Task, task_id)
         if task is None:
             failed.append(BulkFailure(id=task_id, reason=_TASK_NOT_FOUND_DETAIL))
             continue
@@ -346,7 +348,7 @@ async def delete_task(
 
     _ensure_assignee_or_admin(task, current_user)
 
-    await db.delete(task)
+    mark_deleted(task, current_user.id)
     await db.commit()
     publish_task_event("deleted", [id])
     return Response(status_code=204)
