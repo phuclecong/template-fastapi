@@ -492,6 +492,99 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /tasks/export:
+    get:
+      tags: [tasks]
+      operationId: exportTasks
+      summary: Export the filtered task view as CSV
+      description: >-
+        Returns every live Task matching the same filters and sort as the Task
+        list, as a UTF-8 CSV attachment named `tasks.csv`. The header row is
+        `id,title,description,status,priority,assignee,dueDate`; the assignee is
+        the live User's email, or an empty cell when the Task is unassigned or
+        points at a missing or Deleted User. `_start` and `_end` are not
+        accepted: the whole filtered view is exported. The CSV uses RFC 4180
+        minimal quoting and CRLF line endings. The response carries
+        `Content-Disposition: attachment; filename="tasks.csv"` and no
+        `x-total-count` header; zero matching Tasks yields a header-only file.
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive substring match on the title.
+        - name: status
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/Status"
+          description: Repeat the parameter to match any of several statuses (OR).
+        - name: priority
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [low, medium, high]
+          description: Repeat the parameter to match any of several priorities (OR).
+        - name: assigneeId
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+          description: >-
+            Repeat the parameter to match tasks assigned to any of several
+            users (OR). The literal "unassigned" matches tasks with no
+            assignee and can be combined with user ids.
+        - name: dueDate_gte
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: >-
+            Inclusive lower bound on the due date as an ISO 8601 date-time.
+            Date-only values are rejected.
+        - name: dueDate_lte
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: >-
+            Inclusive upper bound on the due date as an ISO 8601 date-time.
+            Date-only values are rejected.
+        - name: _sort
+          in: query
+          schema:
+            type: string
+          description: "Field to sort by: `title`, `status`, `priority`, or `dueDate`. Defaults to `title`."
+        - name: _order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+          description: "Sort direction. Defaults to `asc`."
+      responses:
+        "200":
+          description: >-
+            CSV of every live Task matching the filters, including a header row.
+            Sent as `Content-Disposition: attachment; filename="tasks.csv"`.
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /tasks/{id}:
     get:
       tags: [tasks]
