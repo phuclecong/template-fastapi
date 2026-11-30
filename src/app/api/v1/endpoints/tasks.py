@@ -1,10 +1,11 @@
-"""Task endpoints: list, create, get single, update, delete (GET/POST/PATCH/DELETE /tasks)."""
+"""Task endpoints: list, create, get, update, delete, bulk update, CSV import and export."""
 
 from __future__ import annotations
 
 import csv
 import io
 from collections import Counter
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -12,7 +13,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import AwareDatetime
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import FORBIDDEN_DETAIL, get_current_admin, get_current_user
@@ -160,8 +161,16 @@ class _ImportDecision:
     values: dict[str, Any] = field(default_factory=dict)
 
 
-async def _enforce_import_body_limit(request: Request) -> None:
-    """Reject a raw import body over 5 MB with ``400 validation_error``."""
+async def _enforce_import_body_limit(
+    request: Request,
+    _admin: Annotated[User, Depends(get_current_admin)],
+) -> None:
+    """Reject a raw import body over 5 MB with ``400 validation_error``.
+
+    Depends on authentication so unauthenticated (401) and non-Administrator (403)
+    requests are rejected before the size check instead of as a 400. FastAPI's
+    dependency cache reuses the resolved Administrator for the endpoint.
+    """
     body = await request.body()
     if len(body) > _IMPORT_MAX_BODY_BYTES:
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _IMPORT_BODY_TOO_LARGE_DETAIL)
@@ -331,7 +340,7 @@ def _build_import_preview(decisions: list[_ImportDecision]) -> TaskImportPreview
                 TaskImportPlanEntry(
                     line=decision.line,
                     action="invalid",
-                    reason=decision.reason.value if decision.reason is not None else None,
+                    reason=decision.reason,
                 )
             )
             invalid_count += 1
@@ -386,11 +395,12 @@ async def _apply_import(
     db: AsyncSession, decisions: list[_ImportDecision], actor_id: str
 ) -> TaskImportApplyResponse:
     """Apply valid rows in file order, commit once, then publish the events."""
-    records: list[tuple[int, Literal["created", "updated", "failed"], Task | None, str | None]] = []
+    records: list[
+        tuple[int, Literal["created", "updated", "failed"], Task | None, ImportReason | None]
+    ] = []
     for decision in decisions:
         if decision.action == "invalid":
-            reason = decision.reason.value if decision.reason is not None else ""
-            records.append((decision.line, "failed", None, reason))
+            records.append((decision.line, "failed", None, decision.reason))
             continue
         task = _apply_import_decision(db, decision, actor_id)
         status: Literal["created", "updated"] = (
@@ -477,10 +487,10 @@ async def _build_task_list_query(
     conditions: list[Any] = [live(Task)]
     if q is not None:
         conditions.append(Task.title.ilike(f"%{escape_like(q)}%", escape="\\"))
-    statuses = _validated_values(status, {value.value for value in Status}, "status")
+    statuses = _validated_values(status, _STATUS_VALUES, "status")
     if statuses:
         conditions.append(Task.status.in_(statuses))
-    priorities = _validated_values(priority, {value.value for value in Priority}, "priority")
+    priorities = _validated_values(priority, _PRIORITY_VALUES, "priority")
     if priorities:
         conditions.append(Task.priority.in_(priorities))
     assignees = [value for value in (assignee_id or []) if value != ""]
@@ -567,15 +577,52 @@ def _export_due_date(value: datetime | None) -> str:
     return ensure_utc(value).isoformat().replace("+00:00", "Z")
 
 
-async def _resolve_assignee_emails(db: AsyncSession, tasks: list[Task]) -> dict[str, str]:
-    """Map each live assignee id on ``tasks`` to its email; missing/Deleted are omitted."""
-    assignee_ids = {task.assignee_id for task in tasks if task.assignee_id is not None}
-    if not assignee_ids:
-        return {}
-    pairs = await db.execute(
-        select(User.id, User.email).where(User.id.in_(assignee_ids), live(User))
+def _csv_record(values: Sequence[Any]) -> bytes:
+    """Encode one CSV record: UTF-8, RFC 4180 minimal quoting, CRLF-terminated."""
+    buffer = io.StringIO(newline="")
+    csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL).writerow(values)
+    return buffer.getvalue().encode("utf-8")
+
+
+async def _export_csv(db: AsyncSession, query: _TaskListQuery) -> AsyncGenerator[bytes, None]:
+    """Yield the header then every matching row from an incrementally streamed query.
+
+    The rows come from one LEFT OUTER JOIN whose ON clause carries ``live(User)``, so
+    an unassigned Task or one pointing at a missing or Deleted User yields an empty
+    assignee cell without a second lookup. Nothing is materialized in full.
+    """
+    yield _csv_record(_EXPORT_COLUMNS)
+
+    statement = (
+        select(
+            Task.id,
+            Task.title,
+            Task.description,
+            Task.status,
+            Task.priority,
+            Task.due_date,
+            User.email,
+        )
+        .outerjoin(User, and_(Task.assignee_id == User.id, live(User)))
+        .where(*query.conditions)
+        .order_by(query.order_by, Task.id)
     )
-    return {user_id: email for user_id, email in pairs.all()}
+    result = await db.stream(statement)
+    try:
+        async for task_id, title, description, status, priority, due_date, email in result:
+            yield _csv_record(
+                [
+                    task_id,
+                    title,
+                    description if description is not None else "",
+                    status,
+                    priority if priority is not None else "",
+                    email if email is not None else "",
+                    _export_due_date(due_date),
+                ]
+            )
+    finally:
+        await result.close()
 
 
 @router.get("/export", operation_id="exportTasks")
@@ -594,9 +641,9 @@ async def export_tasks(
     """Export every live task in the filtered view as a seven-column CSV download.
 
     Shares filter and sort construction with ``listTasks`` so the two cannot drift.
-    ``_start``/``_end`` are deliberately absent: the whole view is exported. Rows are
-    materialized here, before returning the stream, rather than lazily from the
-    request-scoped session.
+    ``_start``/``_end`` are deliberately absent: the whole view is exported. The body
+    is produced lazily by ``_export_csv`` from the request-scoped session, which
+    FastAPI finalizes only after the streaming response completes.
     """
     query = await _build_task_list_query(
         db,
@@ -610,28 +657,8 @@ async def export_tasks(
         order=_order,
     )
 
-    statement = select(Task).where(*query.conditions).order_by(query.order_by, Task.id)
-    tasks = list((await db.scalars(statement)).all())
-    emails = await _resolve_assignee_emails(db, tasks)
-
-    buffer = io.StringIO(newline="")
-    writer = csv.writer(buffer, lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
-    writer.writerow(_EXPORT_COLUMNS)
-    for task in tasks:
-        writer.writerow(
-            [
-                task.id,
-                task.title,
-                task.description if task.description is not None else "",
-                task.status,
-                task.priority if task.priority is not None else "",
-                emails.get(task.assignee_id, "") if task.assignee_id is not None else "",
-                _export_due_date(task.due_date),
-            ]
-        )
-
     return StreamingResponse(
-        iter([buffer.getvalue().encode("utf-8")]),
+        _export_csv(db, query),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="tasks.csv"'},
     )

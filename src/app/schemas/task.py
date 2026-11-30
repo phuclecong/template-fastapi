@@ -150,7 +150,7 @@ class TaskImportPlanEntry(BaseModel):
     line: int
     action: Literal["create", "update", "invalid"]
     id: str | None = None
-    reason: str | None = None
+    reason: ImportReason | None = None
 
 
 class TaskImportPreviewSummary(BaseModel):
@@ -174,7 +174,7 @@ class TaskImportResultEntry(BaseModel):
     line: int
     status: Literal["created", "updated", "failed"]
     id: str | None = None
-    reason: str | None = None
+    reason: ImportReason | None = None
 
 
 class TaskImportApplySummary(BaseModel):

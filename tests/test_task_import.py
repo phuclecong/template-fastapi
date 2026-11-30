@@ -641,6 +641,43 @@ async def test_raw_body_over_5mb_returns_400(
     assert response.json()["code"] == "validation_error"
 
 
+async def test_unauthenticated_oversized_body_returns_401(client: AsyncClient) -> None:
+    oversized = json.dumps(
+        {
+            "dryRun": True,
+            "rows": [{"line": 1, "description": "x" * (_MAX_BODY_BYTES + 1)}],
+        }
+    )
+
+    response = await client.post(
+        _IMPORT_URL,
+        content=oversized,
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+async def test_member_oversized_body_returns_403(client: AsyncClient) -> None:
+    token = await member_token(client)
+    oversized = json.dumps(
+        {
+            "dryRun": True,
+            "rows": [{"line": 1, "description": "x" * (_MAX_BODY_BYTES + 1)}],
+        }
+    )
+
+    response = await client.post(
+        _IMPORT_URL,
+        content=oversized,
+        headers={**auth(token), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "forbidden"
+
+
 async def test_more_than_5000_rows_returns_422(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
