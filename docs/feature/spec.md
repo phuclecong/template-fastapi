@@ -28,8 +28,8 @@ Implement the **Template Dashboard API** as a FastAPI service that conforms exac
 11. As an authenticated user, I want to fetch my own profile (`GET /users/me`), so that the client can rehydrate my session without a full login.
 12. As a non-administrator, I want to list all users in the workspace, so that I can pick an assignee for a task.
 13. As an authenticated user, I want to list all users with pagination, so that the user management screen scales.
-14. As an administrator, I want to assign another user any active Role, so that I can grant or revoke administrative access and organise the workspace.
-15. As an administrator, I want a guard that prevents demoting or deleting the last Administrator, so that the workspace can never be left admin-less.
+14. As an administrator, I want to replace another user's complete Role set with active Roles, so that I can grant or revoke administrative access and organise the workspace.
+15. As an administrator, I want a guard that prevents removing the Administrator Role from — or deleting — the last Administrator, so that the workspace can never be left admin-less.
 16. As an administrator, I want to delete a user, so that I can remove someone from the workspace.
 17. As an administrator, I want deleting a user to leave their tasks unassigned (not delete them), so that no work is silently lost.
 18. As an administrator, I want to be unable to delete my own account, so that deletion always goes through another administrator.
@@ -198,14 +198,14 @@ Implement the **Template Dashboard API** as a FastAPI service that conforms exac
 - Pagination is `_start`/`_end` with an `x-total-count` response header; the same convention applies to `GET /tasks`, `GET /users`, and `GET /roles`.
 - Sorting: `_sort` + `_order` (`asc` default), with an id tie-break. Enum fields sort in their declared spec order — `status`: `todo, in-progress, done, blocked`; `priority`: `low, medium, high`. Roles sort by case-insensitive title, status (`active` before `inactive`), `createdAt`, or `updatedAt`.
 - PATCH semantics: omitted field = unchanged; explicit `null` = clear.
-- Malformed bodies and query values return `422 validation_error`; semantic failures return `400 validation_error`; conflicts return `409 conflict`.
-- Error envelope is RFC 9457: `type`, `title`, `status`, `detail`, plus a stable `code` and an additive `message` alias of `detail`. Fixed `code` set: `validation_error`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `too_many_requests`, `internal_error`.
+- Framework-validated endpoints return `422 validation_error` for malformed bodies and query values, `400 validation_error` for semantic failures, and `409 conflict` for conflicts. `PUT /users/{id}/roles` is hand-parsed: structural body failures return `400 invalid_request`, semantic failures use `400 empty_roles`, `duplicate_roles`, `unknown_role`, or `inactive_role`, and blocking the removal of the last Administrator returns `409 last_administrator`.
+- Error envelope is RFC 9457: `type`, `title`, `status`, `detail`, plus a stable `code` and an additive `message` alias of `detail`. Fixed `code` set: `validation_error`, `invalid_request`, `invalid_token`, `invalid_google_token`, `invalid_credentials`, `email_taken`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `empty_roles`, `duplicate_roles`, `unknown_role`, `inactive_role`, `last_administrator`, `too_many_requests`, `internal_error`.
 
 ### Domain model
 
 - **Single tenant**: one shared workspace, no organization/team boundary.
 - **Role**: an assignable entity with a case-insensitive `title` that is unique among live Roles, an optional `description`, and an `active|inactive` status. Two System Roles — Administrator and Member — are seeded with fixed ids, and cannot be deactivated or deleted. Only the Administrator System Role grants administration; custom Roles are assignment labels, not capability grants.
-- **User**: identified by a case-insensitive email (lowercased) that is unique among live Users, holding exactly one Role by identity. Lifecycle is register → role change → delete (Deleted); there is no account status or soft-disable. A Deleted User's email can be registered again as a new, unrelated User.
+- **User**: identified by a case-insensitive email (lowercased) that is unique among live Users, holding a non-empty Role set by identity. Lifecycle is register → role-set change → delete (Deleted); there is no account status or soft-disable. A Deleted User's email can be registered again as a new, unrelated User.
 - **Task**: has `title` (required), optional `description`/`priority`/`dueDate`/`assigneeId`, a `status`, and the audit fields `createdAt`/`updatedAt`/`createdBy`/`updatedBy`. `assigneeId` may be `null` (unassigned).
 - **Audit fields**: every User, Role, and Task records `createdAt`, `updatedAt`, `createdBy`, and `updatedBy`, where the actor fields are the User ids of the **Audit actor** (creator and last writer). They are server-managed — never accepted from request bodies and ignored if supplied — and are last-writer snapshots written as one atomic timestamp/actor pair, not a change history. Seeded and legacy rows have a null Audit actor. Session is deliberately excluded and keeps its own `createdAt`/`expiresAt`/`revokedAt`.
 - **Deleted**: deletion is soft. A Deleted User, Role, or Task is removed from the workspace but retained in storage indefinitely: it is unreadable and immutable through the API, excluded from lists, `x-total-count`, dashboard aggregates, and bulk operations, and treated as nonexistent (404 for resources, 401 for identities). Uniqueness applies to live rows only, so a Deleted User's email and a Deleted Role's title become reusable.
@@ -224,7 +224,7 @@ never born done (reject status=done on create)
 ### Authorization rules
 
 - Self-registration always assigns the Member System Role; the first administrator is seeded via an env var (e.g. `ADMIN_EMAIL`) with the Administrator System Role, not by "first user is administrator".
-- `PATCH /users/{id}/role` and `DELETE /users/{id}` are administrator-only. Role assignment accepts an existing, active, live Role; unknown, inactive, or Deleted Roles are rejected with 400.
+- `PUT /users/{id}/roles` and `DELETE /users/{id}` are administrator-only. A Role-set replacement is non-empty and duplicate-free, and every id must reference a live Role; unknown, Deleted, and newly added inactive Roles are rejected with 400. A Role the User already holds may remain even when inactive.
 - Role create, update, delete, and bulk operations are administrator-only; role list/read is available to any authenticated user.
 - Demoting or deleting the last live Administrator is blocked; a Deleted administrator no longer counts. An administrator cannot delete their own account.
 - `GET /users` and `GET /users/me` are available to any authenticated user; `/users/me` returns 401 once the User is Deleted.
@@ -241,7 +241,7 @@ never born done (reject status=done on create)
 - `POST /auth/logout` revokes the session identified by the access token's session identifier.
 - Password change revokes every other session but keeps the current one.
 - Deleting a User revokes every active session; a Deleted User's access token, login, refresh, and event stream are rejected with 401.
-- Login, refresh, and logout write only Session rows and leave the User's audit fields untouched; a role change or password change advances them.
+- Login, refresh, and logout write only Session rows and leave the User's audit fields untouched; a role-set change or password change advances them.
 - Email normalization: lowercase + trim before uniqueness check; duplicate among live Users → 409, while a Deleted User's email can be registered again as a new identity.
 
 ### Task CSV import & export
@@ -268,7 +268,7 @@ never born done (reject status=done on create)
 
 - **What makes a good test**: assert only on external behavior — HTTP status, response headers (e.g. `x-total-count`; for export `Content-Type`, `Content-Disposition`, and the absence of `x-total-count`), the exported CSV bytes, and JSON body shape/values. Never assert on implementation details (queries, internal call order, table names).
 - **The single seam**: the HTTP boundary. Drive the ASGI app through `httpx`/Starlette's `TestClient`, backed by a real per-test SQLite database (not mocks), so persistence and auth paths run for real.
-- **Modules exercised (through the seam only)**: auth (register/login/refresh/logout), users (list/me/role/delete), roles (list/get/create/update/delete/bulk update/bulk delete), tasks (list/get/create/update/delete/bulk/import/export), dashboard (summary), password.
+- **Modules exercised (through the seam only)**: auth (register/login/refresh/logout), users (list/me/roles/delete), roles (list/get/create/update/delete/bulk update/bulk delete), tasks (list/get/create/update/delete/bulk/import/export), dashboard (summary), password.
 - **Prior art**: none yet (greenfield) — this spec establishes the pattern; later specs should follow it.
 - **Coverage emphasis**: authorization boundaries (non-administrator vs Administrator, own-vs-other task, role writes), System Role protection and per-id bulk failure reasons, the status machine (including `done`-on-create rejection and unblock return-to-prior), refresh rotation + reuse detection, last-Administrator guard, multi-valued task filters and date-time due dates, dashboard aggregation edge cases (zero-fill, overdue, assignee ties, Unassigned bucket), migration backfill, the RFC 9457 error shape + stable `code` set + `message` alias, and contract operation coverage.
 - **Import/export coverage emphasis**: administrator-only import and the Member `403`; any authenticated User may export, and unauthenticated export returns `401`; every reason token; create/update/invalid classification, preview counts, apply results, and agreement between preview and apply; a dry run writes nothing and publishes nothing while an apply writes, advances audit fields, and publishes `created`/`updated`; duplicate ids, unknown ids, Deleted ids, empty-versus-absent columns, and every empty-cell semantic; the status bypass and `previousStatus` derivation including a later normal unblock; the 5 MB raw-body limit (`400`) and the 5,000-row limit (`422`); export filters, multi-valued filters, due-date bounds, sort order, live-only results, assignee-email resolution, empty cells, CSV quoting for commas/quotes/newlines, no BOM, the final CRLF, header-only output, and the download headers; and an export → import round trip that proves the shared column set and status handling.
@@ -304,5 +304,5 @@ The following are deferred (tracked as separate GitHub issues, not part of this 
 
 - The contract already lives in `docs/openapi.yaml`; a test asserts every contract path/method/operationId exists in the app's generated OpenAPI, catching unimplemented endpoints without a brittle schema diff.
 - The domain vocabulary is defined in `GLOSSARY.md`; use those terms (e.g. "assignee", not "owner"/"handler") in code, tests, and issue titles. Import and export are operations over existing terms, so the glossary is unchanged.
-- Five current ADRs apply: single-tenant workspace (0001), stateful refresh-token sessions (0002), configurable roles with two System Roles (0004, superseding 0003), soft delete with audit columns (0005), and CSV import and export (0006) — the implementation must not quietly deviate from them.
+- The current ADRs apply: single-tenant workspace (0001), stateful refresh-token sessions (0002), configurable roles with two System Roles (0004, superseding 0003) and many-Role membership (0010), soft delete with audit columns (0005), CSV import and export (0006), self-service profile updates (0007), password reset (0008), and Google sign-in (0009) — the implementation must not quietly deviate from them.
 - The reference dashboard exports client-side with Refine's `useExport` and an on-demand Users lookup, and imports through `POST /tasks/import`. The backend `GET /tasks/export` is the authoritative API capability even though the reference frontend does not call it today. The frontend's export writes a BOM while the backend's does not; its parser strips the BOM, so either file is consumable there.

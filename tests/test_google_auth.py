@@ -258,8 +258,7 @@ async def test_first_google_sign_in_provisions_a_passwordless_member(
         "id",
         "name",
         "email",
-        "roleId",
-        "role",
+        "roles",
         "hasPassword",
         "createdAt",
         "updatedAt",
@@ -268,8 +267,7 @@ async def test_first_google_sign_in_provisions_a_passwordless_member(
     }
     assert user["name"] == "Grace Google"
     assert user["email"] == "grace@example.com"
-    assert user["roleId"] == "rol_member"
-    assert user["role"] == {"id": "rol_member", "title": "Member", "status": "active"}
+    assert user["roles"] == [{"id": "rol_member", "title": "Member", "status": "active"}]
     assert user["hasPassword"] is False
     assert user["createdBy"] == user["id"]
     assert user["updatedBy"] == user["id"]
@@ -345,13 +343,15 @@ async def test_administrator_role_survives_a_later_google_sign_in(
     )
     first = (await _google_login(client, "first")).json()
 
-    promoted = await client.patch(
-        f"/api/v1/users/{first['user']['id']}/role",
-        json={"roleId": "rol_admin"},
+    promoted = await client.put(
+        f"/api/v1/users/{first['user']['id']}/roles",
+        json={"roleIds": ["rol_admin"]},
         headers=auth(admin_access),
     )
     assert promoted.status_code == 200
-    assert promoted.json()["roleId"] == "rol_admin"
+    assert promoted.json()["roles"] == [
+        {"id": "rol_admin", "title": "Administrator", "status": "active"}
+    ]
 
     stub_verifier.identities["second"] = GoogleIdentity(
         subject="google-sub-1", email="grace@example.com", name="Grace Google"
@@ -359,7 +359,9 @@ async def test_administrator_role_survives_a_later_google_sign_in(
     second = await _google_login(client, "second")
 
     assert second.status_code == 200
-    assert second.json()["user"]["roleId"] == "rol_admin"
+    assert second.json()["user"]["roles"] == [
+        {"id": "rol_admin", "title": "Administrator", "status": "active"}
+    ]
 
 
 async def test_verified_email_owned_by_a_password_user_is_refused(

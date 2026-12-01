@@ -1,4 +1,4 @@
-"""Users tests: GET /users, GET/PATCH /users/me, PATCH /users/{id}/role, DELETE /users/{id}."""
+"""Users tests: GET /users, GET/PATCH /users/me, PUT /users/{id}/roles, DELETE /users/{id}."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import hash_password
 from app.models.role import ADMIN_ROLE_ID, MEMBER_ROLE_ID, Role
-from app.models.user import User
+from app.models.user import User, UserRole
 from tests.helpers import PASSWORD as _PASSWORD
 from tests.helpers import auth as _auth
 from tests.helpers import create_admin as _create_admin
@@ -42,20 +42,31 @@ async def _create_user(
     *,
     name: str,
     email: str,
-    role_id: str,
+    role_ids: list[str] | None = None,
     password: str = _PASSWORD,
     created_at: datetime | None = None,
 ) -> str:
-    """Insert a user directly; the only way to seed an Administrator (members register)."""
-    user = User(
-        name=name,
-        email=email,
-        hashed_password=hash_password(password),
-        role_id=role_id,
-    )
-    if created_at is not None:
-        user.created_at = created_at
+    """Insert a user directly; the only way to seed an Administrator (members register).
+
+    A User always holds at least one Role, so ``role_ids`` defaults to Member.
+    """
     async with factory() as db:
+        user = User(
+            name=name,
+            email=email,
+            hashed_password=hash_password(password),
+        )
+        for held_id in role_ids if role_ids is not None else [MEMBER_ROLE_ID]:
+            if held_id is None:
+                continue
+            role = await db.get(Role, held_id)
+            if role is not None:
+                user.roles.append(role)
+            else:
+                # A referential gap the response must degrade over, not crash on.
+                user.role_links.append(UserRole(role_id=held_id))
+        if created_at is not None:
+            user.created_at = created_at
         db.add(user)
         await db.commit()
         return user.id
@@ -110,8 +121,7 @@ async def test_patch_me_trims_and_persists_the_name(client: AsyncClient) -> None
         "id",
         "name",
         "email",
-        "roleId",
-        "role",
+        "roles",
         "hasPassword",
         "createdAt",
         "updatedAt",
@@ -119,7 +129,7 @@ async def test_patch_me_trims_and_persists_the_name(client: AsyncClient) -> None
         "updatedBy",
     }
     assert body["hasPassword"] is True
-    assert body["role"] == {"id": MEMBER_ROLE_ID, "title": "Member", "status": "active"}
+    assert body["roles"] == [{"id": MEMBER_ROLE_ID, "title": "Member", "status": "active"}]
 
     read = await client.get("/api/v1/users/me", headers=_auth(access_token))
     assert read.status_code == 200
@@ -143,8 +153,7 @@ async def test_patch_me_records_caller_as_updater_and_leaves_identity_fields_alo
     after = response.json()
     assert after["id"] == before["id"]
     assert after["email"] == before["email"]
-    assert after["roleId"] == before["roleId"]
-    assert after["role"] == before["role"]
+    assert after["roles"] == before["roles"]
     assert after["createdAt"] == before["createdAt"]
     assert after["createdBy"] == before["createdBy"]
     assert after["updatedBy"] == before["id"]
@@ -327,8 +336,7 @@ async def test_list_users_returns_all_with_total_count(
             "id",
             "name",
             "email",
-            "roleId",
-            "role",
+            "roles",
             "hasPassword",
             "createdAt",
             "updatedAt",
@@ -336,7 +344,8 @@ async def test_list_users_returns_all_with_total_count(
             "updatedBy",
         }
         assert user["hasPassword"] is True
-        assert set(user["role"]) == {"id", "title", "status"}
+        assert len(user["roles"]) == 1
+        assert set(user["roles"][0]) == {"id", "title", "status"}
 
 
 async def test_list_users_paginates_with_start_and_end(
@@ -405,6 +414,82 @@ async def test_list_users_filters_by_role_id(
     assert [user["email"] for user in members.json()] == ["ada@example.com"]
 
 
+async def test_list_users_role_id_filter_matches_multi_role_holders(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    await _create_admin(session_factory)
+    await _register(client, name="Ada Lovelace", email="ada@example.com")
+    member_token = (await _login(client, email="ada@example.com")).json()["accessToken"]
+    async with session_factory() as db:
+        db.add(Role(id="rol_auditor", title="Auditor", description=None, status="active"))
+        await db.commit()
+    multi_id = await _create_user(
+        session_factory,
+        name="Multi Holder",
+        email="multi@example.com",
+        role_ids=[MEMBER_ROLE_ID, "rol_auditor"],
+    )
+
+    by_role = await client.get(
+        "/api/v1/users", params={"roleId": "rol_auditor"}, headers=_auth(member_token)
+    )
+    combined = await client.get(
+        "/api/v1/users",
+        params={"q": "Multi", "roleId": "rol_auditor"},
+        headers=_auth(member_token),
+    )
+    excluded = await client.get(
+        "/api/v1/users",
+        params={"q": "Ada", "roleId": "rol_auditor"},
+        headers=_auth(member_token),
+    )
+    paged = await client.get(
+        "/api/v1/users",
+        params={"roleId": "rol_auditor", "_start": 0, "_end": 1},
+        headers=_auth(member_token),
+    )
+
+    assert by_role.status_code == 200
+    assert by_role.headers["x-total-count"] == "1"
+    assert [user["id"] for user in by_role.json()] == [multi_id]
+    assert "rol_auditor" in {role["id"] for role in by_role.json()[0]["roles"]}
+    assert combined.headers["x-total-count"] == "1"
+    assert [user["id"] for user in combined.json()] == [multi_id]
+    assert excluded.headers["x-total-count"] == "0"
+    assert excluded.json() == []
+    assert paged.headers["x-total-count"] == "1"
+    assert len(paged.json()) == 1
+
+
+async def test_user_roles_are_sorted_case_insensitively_and_include_inactive(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    async with session_factory() as db:
+        db.add_all(
+            [
+                Role(id="rol_zebra", title="zebra", description=None, status="active"),
+                Role(id="rol_alpha", title="Alpha", description=None, status="active"),
+                Role(id="rol_retired", title="beta", description=None, status="inactive"),
+                Role(id="rol_apple", title="apple", description=None, status="active"),
+            ]
+        )
+        await db.commit()
+    await _create_user(
+        session_factory,
+        name="Ada Lovelace",
+        email="ada@example.com",
+        role_ids=["rol_zebra", "rol_alpha", "rol_retired", "rol_apple"],
+    )
+    token = (await _login(client, email="ada@example.com")).json()["accessToken"]
+
+    response = await client.get("/api/v1/users/me", headers=_auth(token))
+
+    assert response.status_code == 200
+    roles = response.json()["roles"]
+    assert [role["title"] for role in roles] == ["Alpha", "apple", "beta", "zebra"]
+    assert {role["id"]: role["status"] for role in roles}["rol_retired"] == "inactive"
+
+
 async def test_list_users_sorts_by_name_desc(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -422,23 +507,19 @@ async def test_list_users_sorts_by_name_desc(
     assert [user["name"] for user in response.json()] == ["Grace Hopper", "Admin", "Ada Lovelace"]
 
 
-async def test_list_users_sorts_by_role_id(
+async def test_list_users_rejects_role_id_sort(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     await _create_admin(session_factory, name="Zed Admin", email="zadmin@example.com")
     await _register(client, name="A Member", email="amember@example.com")
-    await _register(client, name="B Member", email="bmember@example.com")
     member_token = (await _login(client, email="amember@example.com")).json()["accessToken"]
 
     response = await client.get(
         "/api/v1/users", params={"_sort": "roleId"}, headers=_auth(member_token)
     )
 
-    assert [user["roleId"] for user in response.json()] == [
-        ADMIN_ROLE_ID,
-        MEMBER_ROLE_ID,
-        MEMBER_ROLE_ID,
-    ]
+    assert response.status_code == 400
+    assert response.json()["code"] == "validation_error"
 
 
 async def test_list_users_sorts_by_email(
@@ -477,21 +558,19 @@ async def test_list_users_sorts_by_created_at(
         session_factory,
         name="Oldest",
         email="oldest@example.com",
-        role_id=ADMIN_ROLE_ID,
+        role_ids=[ADMIN_ROLE_ID],
         created_at=datetime(2024, 1, 1, tzinfo=UTC),
     )
     await _create_user(
         session_factory,
         name="Newest",
         email="newest@example.com",
-        role_id=MEMBER_ROLE_ID,
         created_at=datetime(2024, 3, 1, tzinfo=UTC),
     )
     await _create_user(
         session_factory,
         name="Middle",
         email="middle@example.com",
-        role_id=MEMBER_ROLE_ID,
         created_at=datetime(2024, 2, 1, tzinfo=UTC),
     )
     token = (await _login(client, email="middle@example.com")).json()["accessToken"]
@@ -605,21 +684,16 @@ async def test_admin_promotes_member(
     member_id = member.json()["user"]["id"]
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": ADMIN_ROLE_ID},
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": [ADMIN_ROLE_ID]},
         headers=_auth(admin_token),
     )
 
     assert response.status_code == 200
     body = response.json()
     assert body["id"] == member_id
-    assert body["roleId"] == ADMIN_ROLE_ID
-    assert body["role"] == {
-        "id": ADMIN_ROLE_ID,
-        "title": "Administrator",
-        "status": "active",
-    }
+    assert body["roles"] == [{"id": ADMIN_ROLE_ID, "title": "Administrator", "status": "active"}]
 
 
 async def test_admin_role_change_records_admin_as_updater(
@@ -631,9 +705,9 @@ async def test_admin_role_change_records_admin_as_updater(
     before = member.json()["user"]
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": ADMIN_ROLE_ID},
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": [ADMIN_ROLE_ID]},
         headers=_auth(admin_token),
     )
 
@@ -669,16 +743,15 @@ async def test_admin_assigns_custom_active_role(
         db.add(Role(id="rol_engineer", title="Engineer", description=None, status="active"))
         await db.commit()
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": "rol_engineer"},
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": ["rol_engineer"]},
         headers=_auth(admin_token),
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["roleId"] == "rol_engineer"
-    assert body["role"] == {"id": "rol_engineer", "title": "Engineer", "status": "active"}
+    assert body["roles"] == [{"id": "rol_engineer", "title": "Engineer", "status": "active"}]
 
     filtered = await client.get(
         "/api/v1/users", params={"roleId": "rol_engineer"}, headers=_auth(admin_token)
@@ -686,7 +759,7 @@ async def test_admin_assigns_custom_active_role(
     assert [user["id"] for user in filtered.json()] == [member_id]
 
 
-async def test_update_role_without_role_id_returns_422(
+async def test_update_roles_without_role_ids_returns_400(
     client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
 ) -> None:
     await _create_admin(session_factory)
@@ -694,14 +767,14 @@ async def test_update_role_without_role_id_returns_422(
     member_id = member.json()["user"]["id"]
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
         json={},
         headers=_auth(admin_token),
     )
 
-    assert response.status_code == 422
-    assert response.json()["code"] == "validation_error"
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_request"
 
 
 async def test_member_cannot_change_role(
@@ -711,9 +784,9 @@ async def test_member_cannot_change_role(
     member = await _register(client, name="Ada Lovelace", email="ada@example.com")
     member_token = member.json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{admin_id}/role",
-        json={"roleId": MEMBER_ROLE_ID},
+    response = await client.put(
+        f"/api/v1/users/{admin_id}/roles",
+        json={"roleIds": [MEMBER_ROLE_ID]},
         headers=_auth(member_token),
     )
 
@@ -727,14 +800,14 @@ async def test_demoting_last_admin_is_blocked(
     admin_id = await _create_admin(session_factory)
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{admin_id}/role",
-        json={"roleId": MEMBER_ROLE_ID},
+    response = await client.put(
+        f"/api/v1/users/{admin_id}/roles",
+        json={"roleIds": [MEMBER_ROLE_ID]},
         headers=_auth(admin_token),
     )
 
-    assert response.status_code == 403
-    assert response.json()["code"] == "forbidden"
+    assert response.status_code == 409
+    assert response.json()["code"] == "last_administrator"
 
 
 async def test_admin_can_be_demoted_when_another_admin_exists(
@@ -744,14 +817,16 @@ async def test_admin_can_be_demoted_when_another_admin_exists(
     admin2_id = await _create_admin(session_factory, name="Admin Two", email="admin2@example.com")
     admin1_token = (await _login(client, email="admin1@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{admin2_id}/role",
-        json={"roleId": MEMBER_ROLE_ID},
+    response = await client.put(
+        f"/api/v1/users/{admin2_id}/roles",
+        json={"roleIds": [MEMBER_ROLE_ID]},
         headers=_auth(admin1_token),
     )
 
     assert response.status_code == 200
-    assert response.json()["roleId"] == MEMBER_ROLE_ID
+    assert response.json()["roles"] == [
+        {"id": MEMBER_ROLE_ID, "title": "Member", "status": "active"}
+    ]
 
 
 async def test_update_role_unknown_user_returns_404(
@@ -760,9 +835,9 @@ async def test_update_role_unknown_user_returns_404(
     await _create_admin(session_factory)
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        "/api/v1/users/00000000-0000-0000-0000-000000000000/role",
-        json={"roleId": ADMIN_ROLE_ID},
+    response = await client.put(
+        "/api/v1/users/00000000-0000-0000-0000-000000000000/roles",
+        json={"roleIds": [ADMIN_ROLE_ID]},
         headers=_auth(admin_token),
     )
 
@@ -771,9 +846,9 @@ async def test_update_role_unknown_user_returns_404(
 
 
 async def test_update_role_without_token_returns_401(client: AsyncClient) -> None:
-    response = await client.patch(
-        "/api/v1/users/some-id/role",
-        json={"roleId": ADMIN_ROLE_ID},
+    response = await client.put(
+        "/api/v1/users/some-id/roles",
+        json={"roleIds": [ADMIN_ROLE_ID]},
     )
 
     assert response.status_code == 401
@@ -788,14 +863,14 @@ async def test_update_role_unknown_role_returns_400(
     member_id = member.json()["user"]["id"]
     admin_token = (await _login(client, email="admin@example.com")).json()["accessToken"]
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": "rol_missing"},
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": ["rol_missing"]},
         headers=_auth(admin_token),
     )
 
     assert response.status_code == 400
-    assert response.json()["code"] == "validation_error"
+    assert response.json()["code"] == "unknown_role"
 
 
 async def test_update_role_inactive_role_returns_400(
@@ -816,14 +891,14 @@ async def test_update_role_inactive_role_returns_400(
         )
         await db.commit()
 
-    response = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": "rol_retired"},
+    response = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": ["rol_retired"]},
         headers=_auth(admin_token),
     )
 
     assert response.status_code == 400
-    assert response.json()["code"] == "validation_error"
+    assert response.json()["code"] == "inactive_role"
 
 
 async def test_missing_role_row_degrades_user_response(
@@ -833,15 +908,16 @@ async def test_missing_role_row_degrades_user_response(
         session_factory,
         name="Ghost",
         email="ghost@example.com",
-        role_id="rol_ghost",
+        role_ids=["rol_ghost"],
     )
 
     response = await _login(client, email="ghost@example.com")
 
     assert response.status_code == 200
     user = response.json()["user"]
-    assert user["roleId"] == "rol_ghost"
-    assert user["role"] == {"id": "rol_ghost", "title": "rol_ghost", "status": "active"}
+    assert "roleId" not in user
+    assert "role" not in user
+    assert user["roles"] == [{"id": "rol_ghost", "title": "rol_ghost", "status": "active"}]
 
 
 async def test_role_title_and_status_change_reflect_in_next_user_response(
@@ -868,9 +944,9 @@ async def test_role_title_and_status_change_reflect_in_next_user_response(
         "status": "inactive",
     }
     assert response.status_code == 200
-    assert response.json()["role"] == expected_role
+    assert response.json()["roles"] == [expected_role]
     assert listed.status_code == 200
-    assert listed.json()[0]["role"] == expected_role
+    assert listed.json()[0]["roles"] == [expected_role]
 
 
 async def test_admin_deletes_member_and_unassigns_their_tasks(
@@ -1017,9 +1093,9 @@ async def test_deleted_user_is_hidden_from_lists_and_repeated_operations_return_
     assert searched.headers["x-total-count"] == "0"
     assert searched.json() == []
 
-    role_change = await client.patch(
-        f"/api/v1/users/{member_id}/role",
-        json={"roleId": MEMBER_ROLE_ID},
+    role_change = await client.put(
+        f"/api/v1/users/{member_id}/roles",
+        json={"roleIds": [MEMBER_ROLE_ID]},
         headers=_auth(admin_token),
     )
     assert role_change.status_code == 404
@@ -1084,13 +1160,13 @@ async def test_deleted_admin_is_ignored_by_last_admin_guard(
     deleted = await client.delete(f"/api/v1/users/{admin2_id}", headers=_auth(admin1_token))
     assert deleted.status_code == 204
 
-    demote = await client.patch(
-        f"/api/v1/users/{admin1_id}/role",
-        json={"roleId": MEMBER_ROLE_ID},
+    demote = await client.put(
+        f"/api/v1/users/{admin1_id}/roles",
+        json={"roleIds": [MEMBER_ROLE_ID]},
         headers=_auth(admin1_token),
     )
-    assert demote.status_code == 403
-    assert demote.json()["code"] == "forbidden"
+    assert demote.status_code == 409
+    assert demote.json()["code"] == "last_administrator"
 
 
 async def test_deleted_user_email_can_be_registered_again(

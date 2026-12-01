@@ -34,8 +34,7 @@ async def test_register_returns_201_with_tokens_and_member_user(client: AsyncCli
         "id",
         "name",
         "email",
-        "roleId",
-        "role",
+        "roles",
         "hasPassword",
         "createdAt",
         "updatedAt",
@@ -45,8 +44,7 @@ async def test_register_returns_201_with_tokens_and_member_user(client: AsyncCli
     assert user["hasPassword"] is True
     assert user["name"] == "Ada Lovelace"
     assert user["email"] == "ada@example.com"
-    assert user["roleId"] == "rol_member"
-    assert user["role"] == {"id": "rol_member", "title": "Member", "status": "active"}
+    assert user["roles"] == [{"id": "rol_member", "title": "Member", "status": "active"}]
     assert user["id"]
     # Self-registration is its own Audit actor, created and updated at the same instant.
     assert user["createdBy"] == user["id"]

@@ -33,6 +33,11 @@ class ErrorCode(StrEnum):
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
     CONFLICT = "conflict"
+    EMPTY_ROLES = "empty_roles"
+    DUPLICATE_ROLES = "duplicate_roles"
+    UNKNOWN_ROLE = "unknown_role"
+    INACTIVE_ROLE = "inactive_role"
+    LAST_ADMINISTRATOR = "last_administrator"
     TOO_MANY_REQUESTS = "too_many_requests"
     INTERNAL_ERROR = "internal_error"
 
@@ -48,6 +53,11 @@ _DEFAULT_TITLES: dict[ErrorCode, str] = {
     ErrorCode.FORBIDDEN: "Forbidden",
     ErrorCode.NOT_FOUND: "Not found",
     ErrorCode.CONFLICT: "Conflict",
+    ErrorCode.EMPTY_ROLES: "Role set cannot be empty",
+    ErrorCode.DUPLICATE_ROLES: "Duplicate roles",
+    ErrorCode.UNKNOWN_ROLE: "Unknown role",
+    ErrorCode.INACTIVE_ROLE: "Inactive role",
+    ErrorCode.LAST_ADMINISTRATOR: "Last administrator",
     ErrorCode.TOO_MANY_REQUESTS: "Too many requests",
     ErrorCode.INTERNAL_ERROR: "Internal server error",
 }

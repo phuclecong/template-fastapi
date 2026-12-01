@@ -1,11 +1,12 @@
-"""User model: an account holding exactly one Role by identity."""
+"""User model: an account holding a non-empty Role set."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Index, Integer, String, text
+from sqlalchemy import ColumnElement, ForeignKey, Index, Integer, String, select, text
+from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -21,6 +22,23 @@ if TYPE_CHECKING:
 def normalize_email(email: str) -> str:
     """Lowercase and trim an email for case-insensitive uniqueness."""
     return email.strip().lower()
+
+
+class UserRole(Base):
+    """Membership of a Role by a User (see ADR-0010); carries no audit columns."""
+
+    __tablename__ = "user_roles"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[str] = mapped_column(
+        String(40),
+        ForeignKey("roles.id", ondelete="RESTRICT"),
+        primary_key=True,
+        index=True,
+    )
+    role: Mapped[Role] = relationship(lazy="selectin")
 
 
 class User(AuditMixin, SoftDeleteMixin, Base):
@@ -61,18 +79,37 @@ class User(AuditMixin, SoftDeleteMixin, Base):
     # with, so tokens minted before the reset stop resolving. Legacy tokens and
     # rows read as zero through the column default.
     password_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    role_id: Mapped[str] = mapped_column(
-        String(40), ForeignKey("roles.id", ondelete="RESTRICT"), index=True
+
+    # Async ORM cannot lazy-load: selectin makes every User load carry its Role
+    # links. The link rows are kept (not only a secondary join) so a User whose Role
+    # row has vanished can still be serialized from the stored id.
+    role_links: Mapped[list[UserRole]] = relationship(
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        order_by="UserRole.role_id",
     )
-    # Async ORM cannot lazy-load: selectin makes every User load carry its Role.
-    # Pin the join to role_id: Role's audit/delete actors also reference users, so the
-    # direction of the users/roles join is otherwise ambiguous.
-    role: Mapped[Role] = relationship(lazy="selectin", foreign_keys=[role_id])
+    # Writable view of the Role set used by provisioning and the Role-change
+    # endpoint; replacing it drops the old link rows and inserts the new ones.
+    roles: AssociationProxy[list[Role]] = association_proxy(
+        "role_links",
+        "role",
+        creator=lambda role: UserRole(role=role),
+    )
 
     @hybrid_property
     def is_administrator(self) -> bool:
         """Whether this User holds the Administrator System Role."""
-        return self.role_id == ADMIN_ROLE_ID
+        return any(link.role_id == ADMIN_ROLE_ID for link in self.role_links)
+
+    @is_administrator.inplace.expression
+    @classmethod
+    def _is_administrator_expression(cls) -> ColumnElement[bool]:
+        """SQL predicate: the User has a link to the Administrator System Role."""
+        return (
+            select(UserRole.user_id)
+            .where(UserRole.user_id == cls.id, UserRole.role_id == ADMIN_ROLE_ID)
+            .exists()
+        )
 
 
-__all__ = ["User", "normalize_email", "utcnow"]
+__all__ = ["User", "UserRole", "normalize_email", "utcnow"]

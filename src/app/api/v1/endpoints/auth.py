@@ -155,7 +155,7 @@ async def register(
         name=payload.name,
         email=email,
         hashed_password=hash_password(payload.password),
-        role=member_role,
+        roles=[member_role],
     )
     db.add(user)
     try:
@@ -250,7 +250,7 @@ async def google_login(
         email=email,
         hashed_password=None,
         google_sub=identity.subject,
-        role=member_role,
+        roles=[member_role],
     )
     db.add(new_user)
     try:

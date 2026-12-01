@@ -92,11 +92,15 @@ async def seed_admin(
         if existing is not None:
             return
 
+        admin_role = await session.get(Role, ADMIN_ROLE_ID)
+        if admin_role is None:
+            raise RuntimeError("The Administrator System Role is not seeded.")
+
         admin = User(
             name=settings.admin_name,
             email=email,
             hashed_password=hash_password(password),
-            role_id=ADMIN_ROLE_ID,
+            roles=[admin_role],
         )
         session.add(admin)
         await session.commit()

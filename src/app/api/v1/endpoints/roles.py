@@ -17,7 +17,7 @@ from app.core.errors import ErrorCode, ProblemDetailError
 from app.core.text import escape_like
 from app.core.time import to_utc
 from app.models.role import Role, RoleStatus
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.role import Role as RoleOut
 from app.schemas.role import (
     RoleBulkDeleteResponse,
@@ -305,7 +305,13 @@ async def bulk_delete_roles(
     roles_by_id = {role.id: role for role in roles}
 
     held_ids = set(
-        (await db.scalars(select(User.role_id).where(User.role_id.in_(ids), live(User)))).all()
+        (
+            await db.scalars(
+                select(UserRole.role_id)
+                .join(User, User.id == UserRole.user_id)
+                .where(UserRole.role_id.in_(ids), live(User))
+            )
+        ).all()
     )
 
     deleted = 0
@@ -380,7 +386,9 @@ async def delete_role(
     if role.is_system:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _SYSTEM_ROLE_DELETE_DETAIL)
 
-    holder = await db.scalar(select(User.id).where(User.role_id == id, live(User)).limit(1))
+    holder = await db.scalar(
+        select(User.id).where(User.role_links.any(UserRole.role_id == id), live(User)).limit(1)
+    )
     if holder is not None:
         raise ProblemDetailError(409, ErrorCode.CONFLICT, _ROLE_IN_USE_DETAIL)
 

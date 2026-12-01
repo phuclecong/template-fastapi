@@ -5,16 +5,20 @@ A single-tenant, authenticated dashboard: users manage a shared task board.
 ## Language
 
 **User**:
-A person with an account in the dashboard, identified by a case-insensitive email that is unique among live Users. Each user holds exactly one Role.
+A person with an account in the dashboard, identified by a case-insensitive email that is unique among live Users. Each User holds a non-empty Role set.
 _Avoid_: Account, member record
 
 **Profile**:
-The authenticated User's own view of their identity: a name only they may edit, with email and Role read-only. Administrators change another User's Role, not their Profile.
+The authenticated User's own view of their identity: a name only they may edit, with email and Roles read-only. Administrators change another User's Role set, not their Profile.
 _Avoid_: Account, user settings
 
 **Role**:
-A named capability level a User holds. The Administrator System Role grants workspace administration; the Member System Role is the default for new Users. Administrators may create further Roles, but only the Administrator System Role grants administration.
+A named capability level a User may hold. The Administrator System Role grants workspace administration; the Member System Role is the default for new Users. Administrators may create further Roles, but only the Administrator System Role grants administration.
 _Avoid_: Permission, privilege, group
+
+**Role set**:
+The non-empty set of Roles a User holds. Access is the union of the held Roles — no Role outranks another — so an Administrator is simply a User whose set contains the Administrator System Role. An inactive Role remains in the set but grants nothing, and it cannot be newly added.
+_Avoid_: Role list, permissions
 
 **System Role**:
 One of the two built-in Roles — Administrator and Member — that the workspace can neither deactivate nor delete. Their identities are fixed; their titles are display labels.

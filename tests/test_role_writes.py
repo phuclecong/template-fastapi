@@ -7,7 +7,7 @@ from sqlalchemy import String
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.role import Role
-from app.models.user import User
+from app.models.user import UserRole
 from tests.helpers import (
     PASSWORD as _PASSWORD,
 )
@@ -121,7 +121,7 @@ async def test_created_role_id_fits_stored_columns(
     assert response.status_code == 201
     role_id = response.json()["id"]
     role_column = Role.__table__.c.id.type
-    user_role_column = User.__table__.c.role_id.type
+    user_role_column = UserRole.__table__.c.role_id.type
     assert isinstance(role_column, String)
     assert isinstance(user_role_column, String)
     assert role_column.length == 40
@@ -453,9 +453,9 @@ async def test_delete_role_held_by_a_user_returns_409(
         json={"name": "Ada Lovelace", "email": "ada@example.com", "password": _PASSWORD},
     )
     user_id = registered.json()["user"]["id"]
-    assigned = await client.patch(
-        f"/api/v1/users/{user_id}/role",
-        json={"roleId": created["id"]},
+    assigned = await client.put(
+        f"/api/v1/users/{user_id}/roles",
+        json={"roleIds": [created["id"]]},
         headers=_auth(token),
     )
     assert assigned.status_code == 200
