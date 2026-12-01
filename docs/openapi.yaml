@@ -78,6 +78,46 @@ paths:
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
+  /auth/google:
+    post:
+      tags: [auth]
+      operationId: googleLogin
+      summary: Sign in with a Google ID token
+      description: >-
+        Exchanges a Google ID token for an Access token and starts a session,
+        available to both first-time and returning identities. The first
+        sign-in provisions a Member with no password; a returning identity is
+        matched by its Google subject and keeps its Profile and Role. A
+        verified Google email that belongs to an existing password User is
+        refused rather than linked automatically. Responds 200 for both a newly
+        provisioned and a returning User; there is no 201 distinction. The
+        stable error codes are invalid_google_token for a token that cannot be
+        verified and email_taken for a password-owned email. The mock accepts a
+        decoded token without signature verification; a real backend must
+        verify the signature, aud, iss, exp, and email_verified.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoogleLoginRequest"
+      responses:
+        "200":
+          description: Authenticated, whether the User is new or returning.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /auth/refresh:
     post:
       tags: [auth]
@@ -1324,7 +1364,13 @@ components:
           example: No task exists with id 123.
         code:
           type: string
-          description: Stable machine-readable code. One of validation_error, invalid_token, unauthorized, forbidden, not_found, conflict, too_many_requests, internal_error.
+          description: >-
+            Stable machine-readable code. One of validation_error,
+            invalid_request, invalid_token, invalid_google_token, email_taken,
+            invalid_credentials, unauthorized, forbidden, not_found, conflict,
+            too_many_requests, internal_error. Google sign-in distinguishes invalid_google_token
+            (401) from email_taken (409, a password-owned email that is never
+            auto-linked).
           example: not_found
     RoleSummary:
       type: object
@@ -1346,6 +1392,7 @@ components:
           email,
           roleId,
           role,
+          hasPassword,
           createdAt,
           updatedAt,
           createdBy,
@@ -1364,6 +1411,11 @@ components:
           description: The identity of the Role the User holds.
         role:
           $ref: "#/components/schemas/RoleSummary"
+        hasPassword:
+          type: boolean
+          description: >-
+            Whether the User has a password. Server-derived and never writable;
+            false for a User who signs in only with Google.
         createdAt:
           type: string
           format: date-time
@@ -1406,6 +1458,16 @@ components:
         password:
           type: string
           format: password
+    GoogleLoginRequest:
+      type: object
+      required: [idToken]
+      properties:
+        idToken:
+          type: string
+          description: >-
+            A Google Identity Services ID token. A real backend must verify its
+            signature, aud, iss, exp, and email_verified; the mock decodes the
+            claims without verifying them.
     ForgotPasswordRequest:
       type: object
       required: [email]

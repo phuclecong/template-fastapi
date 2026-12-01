@@ -37,6 +37,9 @@ Settings are read from environment variables (or a `.env` file). The important o
 | `REFRESH_TOKEN_EXPIRE_DAYS`                                | `30`                           | Refresh-session lifetime                            |
 | `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES`                      | `30`                           | Reset-token lifetime                                |
 | `FRONTEND_BASE_URL`                                        | `http://localhost:5173`        | Base URL used to build the emailed reset link       |
+| `GOOGLE_CLIENT_ID`                                         | unset                          | Public OAuth client ID Google ID tokens are audienced to; unset disables `/auth/google` |
+| `GOOGLE_JWKS_URL`                                          | Google's public JWKS           | Certificate endpoint used to verify ID-token signatures |
+| `GOOGLE_CLOCK_SKEW_SECONDS`                                | `60`                           | Tolerated clock skew for `exp`/`iat`                |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | unset / `587`                  | SMTP delivery for reset emails                      |
 | `SMTP_STARTTLS`, `SMTP_USE_TLS`                            | `true` / `false`               | STARTTLS (587) or implicit TLS (465)                |
 | `MAIL_FROM`                                                | `no-reply@example.com`         | From address for reset emails                       |

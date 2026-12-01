@@ -53,22 +53,25 @@ production database — a PR preview would migrate production.
 
 Set these in Vercel (Project → Settings → Environment Variables) or with the CLI.
 
-| Variable                      | Required | Value                                                        |
-| ----------------------------- | -------- | ------------------------------------------------------------ |
-| `DATABASE_URL`                | yes      | `postgresql+asyncpg://...?ssl=require`                       |
-| `JWT_SECRET`                  | yes      | `openssl rand -hex 32` — otherwise the dev placeholder ships |
-| `ENVIRONMENT`                 | yes      | `production`                                                 |
-| `ADMIN_EMAIL`                 | no       | Set **both** admin variables or neither                      |
-| `ADMIN_PASSWORD`              | no       | At least 8 characters; seeds the first Administrator         |
-| `CORS_ORIGINS`                | yes      | JSON array, e.g. `["https://your-frontend.vercel.app"]`      |
-| `PROBLEMS_BASE_URL`           | no       | e.g. `https://your-api.vercel.app/problems`                  |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | no       | Defaults to `15`                                             |
-| `REFRESH_TOKEN_EXPIRE_DAYS`   | no       | Defaults to `30`                                             |
-| `FRONTEND_BASE_URL`           | yes      | Frontend origin, e.g. `https://your-frontend.vercel.app`     |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | for password reset | SMTP delivery for reset emails       |
-| `SMTP_STARTTLS`, `SMTP_USE_TLS` | no     | Defaults `true` / `false` (STARTTLS on 587, implicit TLS on 465) |
-| `MAIL_FROM`                   | no       | Defaults to `no-reply@example.com`                           |
-| `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES` | no | Defaults to `30`                                     |
+| Variable                                                   | Required           | Value                                                                                                                      |
+| ---------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                             | yes                | `postgresql+asyncpg://...?ssl=require`                                                                                     |
+| `JWT_SECRET`                                               | yes                | `openssl rand -hex 32` — otherwise the dev placeholder ships                                                               |
+| `ENVIRONMENT`                                              | yes                | `production`                                                                                                               |
+| `ADMIN_EMAIL`                                              | no                 | Set **both** admin variables or neither                                                                                    |
+| `ADMIN_PASSWORD`                                           | no                 | At least 8 characters; seeds the first Administrator                                                                       |
+| `CORS_ORIGINS`                                             | yes                | JSON array, e.g. `["https://your-frontend.vercel.app"]`                                                                    |
+| `PROBLEMS_BASE_URL`                                        | no                 | e.g. `https://your-api.vercel.app/problems`                                                                                |
+| `ACCESS_TOKEN_EXPIRE_MINUTES`                              | no                 | Defaults to `15`                                                                                                           |
+| `REFRESH_TOKEN_EXPIRE_DAYS`                                | no                 | Defaults to `30`                                                                                                           |
+| `FRONTEND_BASE_URL`                                        | yes                | Frontend origin, e.g. `https://your-frontend.vercel.app`                                                                   |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | for password reset | SMTP delivery for reset emails                                                                                             |
+| `SMTP_STARTTLS`, `SMTP_USE_TLS`                            | no                 | Defaults `true` / `false` (STARTTLS on 587, implicit TLS on 465)                                                           |
+| `MAIL_FROM`                                                | no                 | Defaults to `no-reply@example.com`                                                                                         |
+| `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES`                      | no                 | Defaults to `30`                                                                                                           |
+| `GOOGLE_CLIENT_ID`                                         | for Google sign-in | The public OAuth client ID the SPA also ships as `VITE_GOOGLE_CLIENT_ID`; unset makes `/auth/google` a configuration error |
+| `GOOGLE_JWKS_URL`                                          | no                 | Defaults to Google's published certificate endpoint                                                                        |
+| `GOOGLE_CLOCK_SKEW_SECONDS`                                | no                 | Defaults to `60`                                                                                                           |
 
 `ADMIN_EMAIL` without `ADMIN_PASSWORD` (or vice versa) raises at startup.
 

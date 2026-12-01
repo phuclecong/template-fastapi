@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
 
+    # Google sign-in — the public OAuth client ID the SPA's ID tokens are audienced
+    # to. Unset disables the endpoint (it answers 500 as a configuration error).
+    google_client_id: str | None = None
+    google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"
+    # Tolerated clock skew when checking ``exp`` and ``iat`` on a Google ID token.
+    google_clock_skew_seconds: int = 60
+
     # Password reset — the emailed link points at the frontend's reset route.
     password_reset_token_expire_minutes: int = 30
     frontend_base_url: str = "http://localhost:5173"

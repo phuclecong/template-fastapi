@@ -63,14 +63,14 @@ async def test_login_wrong_password_returns_401(client: AsyncClient) -> None:
     response = await _login(client, password="wrong password here")
 
     assert response.status_code == 401
-    assert response.json()["code"] == "unauthorized"
+    assert response.json()["code"] == "invalid_credentials"
 
 
 async def test_login_unknown_email_returns_401(client: AsyncClient) -> None:
     response = await _login(client, email="nobody@example.com")
 
     assert response.status_code == 401
-    assert response.json()["code"] == "unauthorized"
+    assert response.json()["code"] == "invalid_credentials"
 
 
 def _refresh(client: AsyncClient, *, refresh_token: str) -> Any:

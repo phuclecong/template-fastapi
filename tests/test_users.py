@@ -112,11 +112,13 @@ async def test_patch_me_trims_and_persists_the_name(client: AsyncClient) -> None
         "email",
         "roleId",
         "role",
+        "hasPassword",
         "createdAt",
         "updatedAt",
         "createdBy",
         "updatedBy",
     }
+    assert body["hasPassword"] is True
     assert body["role"] == {"id": MEMBER_ROLE_ID, "title": "Member", "status": "active"}
 
     read = await client.get("/api/v1/users/me", headers=_auth(access_token))
@@ -327,11 +329,13 @@ async def test_list_users_returns_all_with_total_count(
             "email",
             "roleId",
             "role",
+            "hasPassword",
             "createdAt",
             "updatedAt",
             "createdBy",
             "updatedBy",
         }
+        assert user["hasPassword"] is True
         assert set(user["role"]) == {"id", "title", "status"}
 
 
@@ -1046,7 +1050,7 @@ async def test_deleted_user_access_token_login_and_refresh_are_rejected(
 
     login_after = await _login(client, email="ada@example.com")
     assert login_after.status_code == 401
-    assert login_after.json()["code"] == "unauthorized"
+    assert login_after.json()["code"] == "invalid_credentials"
 
     refreshed = await client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token})
     assert refreshed.status_code == 401

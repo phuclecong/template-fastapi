@@ -64,6 +64,22 @@ _Avoid_: Bearer token, auth token
 The credential used to obtain a new access token. Rotated on each use; the old one stops working.
 _Avoid_: Renewal token
 
+**Google sign-in**:
+A Federated login where Google vouches for a User's identity; the SPA exchanges Google's ID token for the application's own Access token.
+_Avoid_: SSO, social login, Google OAuth
+
+**ID token**:
+A short-lived, Google-signed credential asserting who is signing in. It is verified server-side and exchanged for a Session; it never authorises API calls itself.
+_Avoid_: Google token, access token
+
+**Google subject**:
+Google's stable identifier for a Google account. A Google sign-in is matched to a User on this value, never on email alone. It is stored server-side and never appears in the API.
+_Avoid_: Google id, external id
+
+**Google-only User**:
+A User who signs in through Google sign-in and holds no password. A Password reset may set a first password, after which both sign-in methods work.
+_Avoid_: SSO user, federated user, passwordless account
+
 **Password change**:
 An authenticated User setting a new password by supplying the current one.
 _Avoid_: Password update, credential rotation

@@ -37,12 +37,26 @@ class User(AuditMixin, SoftDeleteMixin, Base):
             sqlite_where=text("deleted_at IS NULL"),
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        # A Google subject identifies at most one live User. Like email, it is
+        # released when the User is Deleted, so a later sign-in provisions a new
+        # User rather than reviving the old row.
+        Index(
+            "ix_users_google_sub",
+            "google_sub",
+            unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     name: Mapped[str] = mapped_column(String(255))
     email: Mapped[str] = mapped_column(String(255))
-    hashed_password: Mapped[str] = mapped_column(String(255))
+    # Null for a User who signs in only with Google; a Password reset may set one.
+    hashed_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The Google ID token's subject. Server-managed and never returned in the
+    # API, it matches a returning Google identity without trusting the email.
+    google_sub: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Bumped by a Password reset; access tokens carry the value they were issued
     # with, so tokens minted before the reset stop resolving. Legacy tokens and
     # rows read as zero through the column default.
