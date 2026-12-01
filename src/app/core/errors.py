@@ -24,7 +24,11 @@ class ErrorCode(StrEnum):
     """The stable set of machine-readable error codes (spec §Cross-cutting)."""
 
     VALIDATION_ERROR = "validation_error"
+    INVALID_REQUEST = "invalid_request"
     INVALID_TOKEN = "invalid_token"
+    INVALID_GOOGLE_TOKEN = "invalid_google_token"
+    INVALID_CREDENTIALS = "invalid_credentials"
+    EMAIL_TAKEN = "email_taken"
     UNAUTHORIZED = "unauthorized"
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
@@ -35,7 +39,11 @@ class ErrorCode(StrEnum):
 
 _DEFAULT_TITLES: dict[ErrorCode, str] = {
     ErrorCode.VALIDATION_ERROR: "Validation error",
+    ErrorCode.INVALID_REQUEST: "Invalid request",
     ErrorCode.INVALID_TOKEN: "Invalid token",
+    ErrorCode.INVALID_GOOGLE_TOKEN: "Invalid Google token",
+    ErrorCode.INVALID_CREDENTIALS: "Invalid credentials",
+    ErrorCode.EMAIL_TAKEN: "Email already taken",
     ErrorCode.UNAUTHORIZED: "Unauthorized",
     ErrorCode.FORBIDDEN: "Forbidden",
     ErrorCode.NOT_FOUND: "Not found",

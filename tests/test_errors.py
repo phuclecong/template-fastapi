@@ -9,7 +9,11 @@ from app.main import create_app
 
 _EXPECTED_CODES = {
     "validation_error",
+    "invalid_request",
     "invalid_token",
+    "invalid_google_token",
+    "invalid_credentials",
+    "email_taken",
     "unauthorized",
     "forbidden",
     "not_found",

@@ -23,6 +23,12 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class GoogleLoginRequest(BaseModel):
+    """Body of POST /auth/google."""
+
+    idToken: str
+
+
 class PasswordUpdateRequest(BaseModel):
     """Body of PUT /password."""
 

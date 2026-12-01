@@ -57,6 +57,7 @@ async def test_seed_creates_admin_from_env(tmp_path: Path) -> None:
     assert user.name == "Root Admin"
     assert user.email == "admin@example.com"
     assert user.role_id == ADMIN_ROLE_ID
+    assert user.hashed_password is not None
     PasswordHasher().verify(user.hashed_password, "admin-password-123")  # raises on mismatch
 
     await engine.dispose()

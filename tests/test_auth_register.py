@@ -36,11 +36,13 @@ async def test_register_returns_201_with_tokens_and_member_user(client: AsyncCli
         "email",
         "roleId",
         "role",
+        "hasPassword",
         "createdAt",
         "updatedAt",
         "createdBy",
         "updatedBy",
     }
+    assert user["hasPassword"] is True
     assert user["name"] == "Ada Lovelace"
     assert user["email"] == "ada@example.com"
     assert user["roleId"] == "rol_member"

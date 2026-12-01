@@ -31,7 +31,11 @@ async def update_password(
     session_id: Annotated[str, Depends(get_current_session_id)],
 ) -> Response:
     """Change the authenticated user's password; revoke every other session."""
-    if not verify_password(payload.currentPassword, current_user.hashed_password):
+    # A Google-only User has no current password to verify; a Password reset is
+    # the only path to a first password (see the Google sign-in checklist).
+    if current_user.hashed_password is None or not verify_password(
+        payload.currentPassword, current_user.hashed_password
+    ):
         raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _WRONG_CURRENT_PASSWORD_DETAIL)
 
     current_user.hashed_password = hash_password(payload.newPassword)

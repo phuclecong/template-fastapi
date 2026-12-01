@@ -39,6 +39,8 @@ class User(BaseModel):
     email: EmailStr
     role_id: str = Field(serialization_alias="roleId")
     role: RoleSummary
+    # Server-derived and never writable: false for a Google-only User.
+    has_password: bool = Field(serialization_alias="hasPassword")
     created_at: datetime = Field(serialization_alias="createdAt")
     updated_at: datetime = Field(serialization_alias="updatedAt")
     created_by: str | None = Field(serialization_alias="createdBy")
@@ -74,6 +76,7 @@ class User(BaseModel):
             "email": data.email,
             "role_id": role_id,
             "role": summary,
+            "has_password": getattr(data, "hashed_password", None) is not None,
             "created_at": data.created_at,
             "updated_at": data.updated_at,
             "created_by": data.created_by,
