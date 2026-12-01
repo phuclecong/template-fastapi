@@ -37,7 +37,10 @@ async def _build_db(
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / name}")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    return async_sessionmaker(engine, expire_on_commit=False), engine
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    # Production seeds the System Roles before the first Administrator.
+    await seed_system_roles(factory)
+    return factory, engine
 
 
 async def test_seed_creates_admin_from_env(tmp_path: Path) -> None:
@@ -56,7 +59,7 @@ async def test_seed_creates_admin_from_env(tmp_path: Path) -> None:
     assert user is not None
     assert user.name == "Root Admin"
     assert user.email == "admin@example.com"
-    assert user.role_id == ADMIN_ROLE_ID
+    assert [role.id for role in user.roles] == [ADMIN_ROLE_ID]
     assert user.hashed_password is not None
     PasswordHasher().verify(user.hashed_password, "admin-password-123")  # raises on mismatch
 
@@ -137,7 +140,7 @@ async def test_seed_recreates_a_deleted_admin(tmp_path: Path) -> None:
 
     assert live_admin is not None
     assert live_admin.id != original_id
-    assert live_admin.role_id == ADMIN_ROLE_ID
+    assert [role.id for role in live_admin.roles] == [ADMIN_ROLE_ID]
     assert live_admin.created_by is None
     assert live_admin.updated_by is None
     assert total == 2

@@ -439,9 +439,9 @@ async def test_bulk_delete_reports_a_role_held_by_a_user_as_referenced(
         json={"name": "Ada Lovelace", "email": "ada@example.com", "password": _PASSWORD},
     )
     user_id = registered.json()["user"]["id"]
-    assigned = await client.patch(
-        f"/api/v1/users/{user_id}/role",
-        json={"roleId": created["id"]},
+    assigned = await client.put(
+        f"/api/v1/users/{user_id}/roles",
+        json={"roleIds": [created["id"]]},
         headers=_auth(token),
     )
     assert assigned.status_code == 200
@@ -467,9 +467,9 @@ async def test_bulk_delete_mixed_batch_reports_each_id_once_in_order(
         json={"name": "Ada Lovelace", "email": "ada@example.com", "password": _PASSWORD},
     )
     user_id = registered.json()["user"]["id"]
-    assigned = await client.patch(
-        f"/api/v1/users/{user_id}/role",
-        json={"roleId": held["id"]},
+    assigned = await client.put(
+        f"/api/v1/users/{user_id}/roles",
+        json={"roleIds": [held["id"]]},
         headers=_auth(token),
     )
     assert assigned.status_code == 200

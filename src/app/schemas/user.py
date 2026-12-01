@@ -37,8 +37,7 @@ class User(BaseModel):
     id: str
     name: str
     email: EmailStr
-    role_id: str = Field(serialization_alias="roleId")
-    role: RoleSummary
+    roles: list[RoleSummary]
     # Server-derived and never writable: false for a Google-only User.
     has_password: bool = Field(serialization_alias="hasPassword")
     created_at: datetime = Field(serialization_alias="createdAt")
@@ -48,34 +47,39 @@ class User(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _embed_role_summary(cls, data: Any) -> Any:
-        """Build the embedded Role summary from the ORM relationship.
+    def _project_roles(cls, data: Any) -> Any:
+        """Project the Role set, sorted case-insensitively by title then id.
 
-        A User whose Role row no longer exists (a referential gap) degrades to a
-        summary derived from the id instead of raising a 500.
+        Inactive held Roles still appear. A User whose Role row no longer exists
+        (a referential gap) degrades to a summary derived from the stored id
+        instead of raising a 500.
         """
         if isinstance(data, dict):
             return data
-        role_id = getattr(data, "role_id", None)
-        if role_id is None:
+        links = getattr(data, "role_links", None)
+        if links is None:
             return data
 
-        role = getattr(data, "role", None)
-        if role is None:
-            summary: dict[str, Any] = {
-                "id": role_id,
-                "title": role_id,
-                "status": RoleStatus.ACTIVE.value,
-            }
-        else:
-            summary = {"id": role.id, "title": role.title, "status": role.status}
+        summaries: list[dict[str, Any]] = []
+        for link in links:
+            role = getattr(link, "role", None)
+            if role is None:
+                summaries.append(
+                    {
+                        "id": link.role_id,
+                        "title": link.role_id,
+                        "status": RoleStatus.ACTIVE.value,
+                    }
+                )
+            else:
+                summaries.append({"id": role.id, "title": role.title, "status": role.status})
+        summaries.sort(key=lambda summary: (str(summary["title"]).lower(), summary["id"]))
 
         return {
             "id": data.id,
             "name": data.name,
             "email": data.email,
-            "role_id": role_id,
-            "role": summary,
+            "roles": summaries,
             "has_password": getattr(data, "hashed_password", None) is not None,
             "created_at": data.created_at,
             "updated_at": data.updated_at,
@@ -102,7 +106,15 @@ class UpdateProfileRequest(BaseModel):
     _trim_name = field_validator("name", mode="before")(_trim_name)
 
 
-class UpdateRoleRequest(BaseModel):
-    """Body of PATCH /users/{id}/role."""
+class UpdateUserRolesRequest(BaseModel):
+    """Body of PUT /users/{id}/roles.
 
-    role_id: str = Field(validation_alias="roleId")
+    Schema-only: the endpoint hand-parses so every structural failure is a stable
+    400 ``invalid_request`` rather than a framework 422.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    role_ids: list[str] = Field(
+        alias="roleIds", min_length=1, json_schema_extra={"uniqueItems": True}
+    )

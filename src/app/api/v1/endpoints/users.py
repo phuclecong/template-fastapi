@@ -1,4 +1,4 @@
-"""User endpoints: list, current profile, role change, and delete (GET/PATCH/DELETE /users)."""
+"""User endpoints: list, current profile, role-set replacement, and delete."""
 
 from __future__ import annotations
 
@@ -18,39 +18,47 @@ from app.core.time import utcnow
 from app.models.role import ADMIN_ROLE_ID, Role, RoleStatus
 from app.models.session import Session
 from app.models.task import Task
-from app.models.user import User
-from app.schemas.user import UpdateProfileRequest, UpdateRoleRequest
+from app.models.user import User, UserRole
+from app.schemas.user import UpdateProfileRequest, UpdateUserRolesRequest
 from app.schemas.user import User as UserOut
 
 router = APIRouter(prefix="/users", tags=["users"])
 
 _USER_NOT_FOUND_DETAIL = "No user exists with this id."
-_LAST_ADMIN_DETAIL = "Cannot demote the last admin."
 _SELF_DELETE_DETAIL = "An admin cannot delete their own account."
 _LAST_ADMIN_DELETE_DETAIL = "Cannot delete the last admin."
+_LAST_ADMINISTRATOR_DETAIL = "Cannot remove the Administrator role from the last administrator."
 _INVALID_SORT_FIELD_DETAIL = "Unknown sort field."
-_INVALID_ROLE_DETAIL = "No active role exists with the given roleId."
 _MALFORMED_BODY_DETAIL = "The request body is malformed."
+_INVALID_ROLE_IDS_DETAIL = "The roleIds field must be an array of non-empty strings."
+_EMPTY_ROLES_DETAIL = "A user must hold at least one role."
+_DUPLICATE_ROLES_DETAIL = "The role set contains duplicate role ids."
+_UNKNOWN_ROLE_DETAIL = "One or more role ids do not identify a live role."
+_INACTIVE_ROLE_DETAIL = "A role that is not already held is inactive."
 _NAME_REQUIRED_DETAIL = "A name is required."
 _NAME_LENGTH_DETAIL = "The name must be between 1 and 100 characters."
 
 _SORT_KEYS: dict[str, Any] = {
     "name": User.name,
     "email": User.email,
-    "roleId": User.role_id,
     "createdAt": User.created_at,
 }
 
 
-async def _json_object(request: Request) -> dict[str, Any]:
+async def _read_json_object(request: Request, code: ErrorCode) -> dict[str, Any]:
     """Parse the JSON body as an object; anything else is a malformed 400."""
     try:
         body = await request.json()
     except ValueError:
-        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _MALFORMED_BODY_DETAIL) from None
+        raise ProblemDetailError(400, code, _MALFORMED_BODY_DETAIL) from None
     if not isinstance(body, dict):
-        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _MALFORMED_BODY_DETAIL)
+        raise ProblemDetailError(400, code, _MALFORMED_BODY_DETAIL)
     return body
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    """Parse the profile PATCH body; malformed input is a ``validation_error``."""
+    return await _read_json_object(request, ErrorCode.VALIDATION_ERROR)
 
 
 def _profile_name(body: dict[str, Any]) -> str:
@@ -65,6 +73,23 @@ def _profile_name(body: dict[str, Any]) -> str:
     return payload.name
 
 
+async def _role_ids(request: Request) -> list[str]:
+    """Parse the role-set body; every structural failure is a stable 400.
+
+    This is deliberately separate from the profile PATCH's ``validation_error``
+    handling: malformed JSON, a non-object body, and a missing, non-array, or
+    non-string/empty-string ``roleIds`` entry all yield ``invalid_request``.
+    An empty array is structural-valid and rejected later as ``empty_roles``.
+    """
+    body = await _read_json_object(request, ErrorCode.INVALID_REQUEST)
+    role_ids = body.get("roleIds")
+    if not isinstance(role_ids, list) or any(
+        not isinstance(role_id, str) or not role_id for role_id in role_ids
+    ):
+        raise ProblemDetailError(400, ErrorCode.INVALID_REQUEST, _INVALID_ROLE_IDS_DETAIL)
+    return role_ids
+
+
 async def _admin_count(db: AsyncSession) -> int:
     """Return the number of users holding the Administrator System Role."""
     return (
@@ -72,6 +97,21 @@ async def _admin_count(db: AsyncSession) -> int:
             select(func.count()).select_from(User).where(User.is_administrator, live(User))
         )
     ) or 0
+
+
+async def _lock_administrator_role(db: AsyncSession) -> None:
+    """Serialize Administrator-count checks on the Administrator System Role row.
+
+    PostgreSQL takes a real row lock; SQLite (used by tests) ignores FOR UPDATE,
+    leaving the read-then-write guard as the only protection there.
+    """
+    await db.scalar(select(Role.id).where(Role.id == ADMIN_ROLE_ID).with_for_update())
+
+
+async def _is_last_live_administrator(db: AsyncSession) -> bool:
+    """Lock the Administrator Role row, then report whether it leaves no live admin."""
+    await _lock_administrator_role(db)
+    return await _admin_count(db) <= 1
 
 
 @router.get("/me", response_model=UserOut, operation_id="getCurrentUser")
@@ -132,7 +172,8 @@ async def list_users(
             )
         )
     if role_id is not None:
-        conditions.append(User.role_id == role_id)
+        # Any-of membership: a User matches when its Role set contains this Role.
+        conditions.append(User.role_links.any(UserRole.role_id == role_id))
 
     total = await db.scalar(select(func.count()).select_from(User).where(*conditions))
 
@@ -150,28 +191,67 @@ async def list_users(
     return users
 
 
-@router.patch("/{id}/role", response_model=UserOut, operation_id="updateUserRole")
-async def update_user_role(
+@router.put(
+    "/{id}/roles",
+    response_model=UserOut,
+    operation_id="updateUserRoles",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": UpdateUserRolesRequest.model_json_schema(by_alias=True)
+                }
+            },
+        }
+    },
+)
+async def update_user_roles(
     id: str,
-    payload: UpdateRoleRequest,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     admin: Annotated[User, Depends(get_current_admin)],
 ) -> User:
-    """Change a user's Role (admin only); demoting the last admin is blocked."""
+    """Replace a user's complete Role set (admin only).
+
+    The body is hand-parsed so every structural failure is a stable 400
+    ``invalid_request``. Semantic failures report exactly one code, in order:
+    ``empty_roles``, ``duplicate_roles``, ``unknown_role`` (Deleted Roles count
+    as unknown), then ``inactive_role`` for a Role the target does not already
+    hold. Removing the Administrator System Role from the last live Administrator
+    is a 409 ``last_administrator``.
+    """
     target = await get_live(db, User, id)
     if target is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _USER_NOT_FOUND_DETAIL)
 
-    new_role = await get_live(db, Role, payload.role_id)
-    if new_role is None or new_role.status != RoleStatus.ACTIVE.value:
-        raise ProblemDetailError(400, ErrorCode.VALIDATION_ERROR, _INVALID_ROLE_DETAIL)
+    role_ids = await _role_ids(request)
 
-    if target.is_administrator and new_role.id != ADMIN_ROLE_ID and await _admin_count(db) <= 1:
-        raise ProblemDetailError(403, ErrorCode.FORBIDDEN, _LAST_ADMIN_DETAIL)
+    if not role_ids:
+        raise ProblemDetailError(400, ErrorCode.EMPTY_ROLES, _EMPTY_ROLES_DETAIL)
+    if len(set(role_ids)) != len(role_ids):
+        raise ProblemDetailError(400, ErrorCode.DUPLICATE_ROLES, _DUPLICATE_ROLES_DETAIL)
 
-    # Assign the relationship only; flushing synchronizes ``role_id`` so the response
-    # reflects both the new identity and the embedded Role summary.
-    target.role = new_role
+    roles = list((await db.scalars(select(Role).where(Role.id.in_(role_ids), live(Role)))).all())
+    roles_by_id = {role.id: role for role in roles}
+    if any(role_id not in roles_by_id for role_id in role_ids):
+        raise ProblemDetailError(400, ErrorCode.UNKNOWN_ROLE, _UNKNOWN_ROLE_DETAIL)
+
+    held_ids = {link.role_id for link in target.role_links}
+    if any(
+        roles_by_id[role_id].status != RoleStatus.ACTIVE.value and role_id not in held_ids
+        for role_id in role_ids
+    ):
+        raise ProblemDetailError(400, ErrorCode.INACTIVE_ROLE, _INACTIVE_ROLE_DETAIL)
+
+    if (
+        target.is_administrator
+        and ADMIN_ROLE_ID not in roles_by_id
+        and await _is_last_live_administrator(db)
+    ):
+        raise ProblemDetailError(409, ErrorCode.LAST_ADMINISTRATOR, _LAST_ADMINISTRATOR_DETAIL)
+
+    target.roles = [roles_by_id[role_id] for role_id in role_ids]
     touch(target, admin.id)
     await db.flush()
     return target
@@ -193,7 +273,7 @@ async def delete_user(
     if target is None:
         raise ProblemDetailError(404, ErrorCode.NOT_FOUND, _USER_NOT_FOUND_DETAIL)
 
-    if target.is_administrator and await _admin_count(db) <= 1:
+    if target.is_administrator and await _is_last_live_administrator(db):
         raise ProblemDetailError(403, ErrorCode.FORBIDDEN, _LAST_ADMIN_DELETE_DETAIL)
 
     if target.id == admin.id:

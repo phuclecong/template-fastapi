@@ -9,7 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import hash_password
-from app.models.role import MEMBER_ROLE_ID
+from app.models.role import MEMBER_ROLE_ID, Role
 from app.models.task import Priority, Status, Task
 from app.models.user import User
 from tests.helpers import PASSWORD as _PASSWORD
@@ -40,15 +40,17 @@ async def _seed_user(
     deleted_at: datetime | None = None,
 ) -> str:
     """Insert a Member directly so an assignee with a chosen id can be seeded."""
-    user = User(
-        id=user_id or f"user-{email.split('@')[0]}",
-        name=name,
-        email=email,
-        hashed_password=hash_password(_PASSWORD),
-        role_id=MEMBER_ROLE_ID,
-        deleted_at=deleted_at,
-    )
     async with factory() as db:
+        role = await db.get(Role, MEMBER_ROLE_ID)
+        assert role is not None
+        user = User(
+            id=user_id or f"user-{email.split('@')[0]}",
+            name=name,
+            email=email,
+            hashed_password=hash_password(_PASSWORD),
+            roles=[role],
+            deleted_at=deleted_at,
+        )
         db.add(user)
         await db.commit()
         return user.id

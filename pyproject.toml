@@ -40,8 +40,9 @@ packages = ["src/app"]
 line-length = 100
 target-version = "py312"
 # Alembic-generated migrations are excluded from lint/type-check: they are generated
-# code, and mypy's `files` below likewise limits checking to src and tests.
-extend-exclude = ["migrations"]
+# code, and mypy's `files` below likewise limits checking to src and tests. Vendored
+# agent skill assets (`.agents/skills`) are example code, not this project's source.
+extend-exclude = ["migrations", ".agents"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

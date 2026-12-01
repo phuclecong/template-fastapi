@@ -36,9 +36,9 @@ async def _register(client: AsyncClient, *, email: str = "ada@example.com") -> d
 
 
 async def _assign_role(client: AsyncClient, *, token: str, user_id: str, role_id: str) -> Any:
-    return await client.patch(
-        f"/api/v1/users/{user_id}/role",
-        json={"roleId": role_id},
+    return await client.put(
+        f"/api/v1/users/{user_id}/roles",
+        json={"roleIds": [role_id]},
         headers=_auth(token),
     )
 
@@ -99,7 +99,7 @@ async def test_assigning_a_deleted_role_to_a_user_returns_400(
     response = await _assign_role(client, token=token, user_id=user["id"], role_id=role["id"])
 
     assert response.status_code == 400
-    assert response.json()["code"] == "validation_error"
+    assert response.json()["code"] == "unknown_role"
 
 
 async def test_bulk_update_reports_a_deleted_role_as_not_found(

@@ -42,8 +42,7 @@ async def test_login_returns_200_with_tokens_and_user(client: AsyncClient) -> No
     body = response.json()
     assert set(body) == {"accessToken", "refreshToken", "user"}
     assert body["user"]["email"] == "ada@example.com"
-    assert body["user"]["roleId"] == "rol_member"
-    assert body["user"]["role"] == {"id": "rol_member", "title": "Member", "status": "active"}
+    assert body["user"]["roles"] == [{"id": "rol_member", "title": "Member", "status": "active"}]
     assert body["user"]["id"] == user_id
     assert body["accessToken"]
     assert body["refreshToken"]
@@ -120,8 +119,7 @@ async def test_refresh_rotates_refresh_token_in_same_session(client: AsyncClient
     assert body["refreshToken"]
     assert body["accessToken"]
     assert body["user"]["id"] == first["user"]["id"]
-    assert body["user"]["roleId"] == "rol_member"
-    assert body["user"]["role"] == {"id": "rol_member", "title": "Member", "status": "active"}
+    assert body["user"]["roles"] == [{"id": "rol_member", "title": "Member", "status": "active"}]
     # Same session (sid unchanged), same user.
     assert _sid(body["accessToken"]) == _sid(first["accessToken"])
 

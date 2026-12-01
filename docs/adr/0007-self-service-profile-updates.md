@@ -2,7 +2,7 @@
 
 **Status**: accepted
 
-A User edits their own name through `PATCH /users/me`, not a general `PATCH /users/{id}`. The endpoint resolves the caller from the access token, accepts only `name`, and returns the updated User; email stays read-only, and an Administrator still changes another User's Role through `PATCH /users/{id}/role`. Keeping own-profile writes separate from Administrator user administration means the self-service surface cannot grow into editing other Users, and changing email later is a deliberate contract change rather than an accidental member write.
+A User edits their own name through `PATCH /users/me`, not a general `PATCH /users/{id}`. The endpoint resolves the caller from the access token, accepts only `name`, and returns the updated User; email stays read-only, and an Administrator still changes another User's Role set through `PUT /users/{id}/roles`. Keeping own-profile writes separate from Administrator user administration means the self-service surface cannot grow into editing other Users, and changing email later is a deliberate contract change rather than an accidental member write.
 
 ## Consequences
 

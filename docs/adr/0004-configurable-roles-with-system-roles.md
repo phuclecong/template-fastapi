@@ -4,4 +4,4 @@ Roles became an assignable entity rather than a fixed `admin|member` field. A Us
 
 Custom Roles therefore convey no capabilities — they organise Users but grant nothing. A future permission or grant model would be a separate, deliberate decision.
 
-Status: Accepted; supersedes ADR-0003.
+Status: Accepted; supersedes ADR-0003. Partially superseded by ADR-0010, which replaces the one-Role-per-User rule with a Role set; the System Roles, their identity-based checks, and the "only Administrator grants administration" rule are unchanged.

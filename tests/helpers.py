@@ -8,7 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import hash_password
-from app.models.role import ADMIN_ROLE_ID, MEMBER_ROLE_ID
+from app.models.role import ADMIN_ROLE_ID, MEMBER_ROLE_ID, Role
 from app.models.user import User
 
 PASSWORD = "correct horse battery staple"
@@ -26,13 +26,15 @@ async def create_admin(
     email: str = "admin@example.com",
 ) -> str:
     """Insert an Administrator directly; admins are born via seed, not /register."""
-    user = User(
-        name=name,
-        email=email,
-        hashed_password=hash_password(PASSWORD),
-        role_id=ADMIN_ROLE_ID,
-    )
     async with factory() as db:
+        role = await db.get(Role, ADMIN_ROLE_ID)
+        assert role is not None
+        user = User(
+            name=name,
+            email=email,
+            hashed_password=hash_password(PASSWORD),
+            roles=[role],
+        )
         db.add(user)
         await db.commit()
         return user.id
@@ -46,15 +48,17 @@ async def create_deleted_user(
     user_id: str = "user-deleted",
 ) -> str:
     """Insert a Deleted Member directly for setup; User soft-delete exists via HTTP."""
-    user = User(
-        id=user_id,
-        name=name,
-        email=email,
-        hashed_password=hash_password(PASSWORD),
-        role_id=MEMBER_ROLE_ID,
-        deleted_at=datetime.now(UTC),
-    )
     async with factory() as db:
+        role = await db.get(Role, MEMBER_ROLE_ID)
+        assert role is not None
+        user = User(
+            id=user_id,
+            name=name,
+            email=email,
+            hashed_password=hash_password(PASSWORD),
+            roles=[role],
+            deleted_at=datetime.now(UTC),
+        )
         db.add(user)
         await db.commit()
         return user.id

@@ -18,6 +18,11 @@ _EXPECTED_CODES = {
     "forbidden",
     "not_found",
     "conflict",
+    "empty_roles",
+    "duplicate_roles",
+    "unknown_role",
+    "inactive_role",
+    "last_administrator",
     "too_many_requests",
     "internal_error",
 }
