@@ -4,8 +4,8 @@ info:
   version: 0.1.0
   description: >-
     Contract-first API for the authenticated dashboard template. This spec is
-    the single source of truth: it generates the MSW mock handlers, the
-    TypeScript client types, and the artifact handed to the FastAPI team.
+    the single source of truth: it drives the MSW mock handlers and TypeScript
+    client types, and the FastAPI implementation is verified against it.
 servers:
   - url: /api/v1
 tags:

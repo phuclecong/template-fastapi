@@ -2,8 +2,29 @@
 
 A contract-first FastAPI backend for the authenticated dashboard template. The OpenAPI
 contract in [docs/openapi.yaml](docs/openapi.yaml) is the single source of truth for API
-consumers; the app generates its schema from code under `/api/v1` and is diffed against
-that contract in CI to catch drift.
+consumers; the app implements it under `/api/v1`, and
+`tests/test_contract_coverage.py` fails if a contract path, method, or `operationId` is
+missing from the generated schema.
+
+## Features
+
+- **Auth** — registration, email/password login, Google sign-in with server-side ID-token
+  verification, stateful refresh-token sessions with rotation, logout, password change,
+  and emailed password reset.
+- **Users** — self-service profile read/update, a paginated directory,
+  administrator-managed Role sets, and soft delete.
+- **Roles** — a configurable catalogue with two protected System Roles (Administrator,
+  Member), filtering/sorting/pagination, and administrator-only bulk edit/delete.
+- **Tasks** — a shared board with ownership rules, a `todo → in-progress → done` status
+  machine (plus `blocked`), filtering/sorting/pagination, bulk update, and CSV
+  import/export.
+- **Dashboard** — workspace-wide task totals, distributions, and busiest assignees.
+- **Cross-cutting** — RFC 9457 problem details with stable error codes, in-process auth
+  rate limiting, an SSE invalidation stream, soft delete, and audit columns.
+
+Domain vocabulary lives in [GLOSSARY.md](GLOSSARY.md), decisions in
+[docs/adr/](docs/adr/), and the baseline behaviour spec in
+[docs/feature/spec.md](docs/feature/spec.md).
 
 ## Setup
 
@@ -15,7 +36,8 @@ uv sync
 
 ## Run
 
-Apply migrations first (creates the `users` and `sessions` tables), then start the server:
+Apply migrations first (creates the application tables — `users`, `sessions`, `roles`,
+`user_roles`, `tasks`, and `password_reset_tokens`), then start the server:
 
 ```bash
 uv run alembic upgrade head
@@ -32,18 +54,22 @@ Settings are read from environment variables (or a `.env` file). The important o
 | Variable                                                   | Default                        | Purpose                                             |
 | ---------------------------------------------------------- | ------------------------------ | --------------------------------------------------- |
 | `DATABASE_URL`                                             | `sqlite+aiosqlite:///./dev.db` | SQLAlchemy async URL                                |
+| `ENVIRONMENT`                                              | `development`                  | `production` disables the console reset-link mailer |
+| `PROBLEMS_BASE_URL`                                        | `https://api.example.com/problems` | Base URI for RFC 9457 problem `type` values     |
 | `JWT_SECRET`                                               | dev-only placeholder           | HMAC secret for access tokens — set in production   |
 | `ACCESS_TOKEN_EXPIRE_MINUTES`                              | `15`                           | JWT access-token lifetime                           |
 | `REFRESH_TOKEN_EXPIRE_DAYS`                                | `30`                           | Refresh-session lifetime                            |
 | `PASSWORD_RESET_TOKEN_EXPIRE_MINUTES`                      | `30`                           | Reset-token lifetime                                |
 | `FRONTEND_BASE_URL`                                        | `http://localhost:5173`        | Base URL used to build the emailed reset link       |
-| `GOOGLE_CLIENT_ID`                                         | unset                          | Public OAuth client ID Google ID tokens are audienced to; unset disables `/auth/google` |
+| `GOOGLE_CLIENT_ID`                                         | unset                          | Public OAuth client ID Google ID tokens are audienced to; unset makes `/auth/google` a configuration error |
 | `GOOGLE_JWKS_URL`                                          | Google's public JWKS           | Certificate endpoint used to verify ID-token signatures |
 | `GOOGLE_CLOCK_SKEW_SECONDS`                                | `60`                           | Tolerated clock skew for `exp`/`iat`                |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | unset / `587`                  | SMTP delivery for reset emails                      |
 | `SMTP_STARTTLS`, `SMTP_USE_TLS`                            | `true` / `false`               | STARTTLS (587) or implicit TLS (465)                |
 | `MAIL_FROM`                                                | `no-reply@example.com`         | From address for reset emails                       |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD`                            | unset                          | Seed the first admin at startup (set both together) |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`              | `Admin` / unset                | Seed the first admin at startup (set email and password together) |
+| `AUTH_RATE_LIMIT_MAX_ATTEMPTS`                             | `5`                            | Per-IP, per-endpoint attempts allowed on auth routes |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS`                           | `60`                           | Sliding window for the auth rate limiter            |
 | `CORS_ORIGINS`                                             | localhost Vite dev origins     | Allowed browser origins (JSON array)                |
 
 Run `alembic upgrade head` before starting the app so the seed has its tables.
@@ -51,6 +77,12 @@ Run `alembic upgrade head` before starting the app so the seed has its tables.
 Password reset emails need `SMTP_*`. Without it, development logs the reset link and
 production answers `202` while discarding the message (logged once at startup), so the
 endpoint never writes a token to production logs.
+
+## Deployment
+
+See [docs/deploy/vercel.md](docs/deploy/vercel.md) for the Vercel checklist: PostgreSQL,
+running migrations, environment variables, and the runtime limitations (notably SSE and
+per-instance rate limiting).
 
 ## Migrations
 
@@ -68,7 +100,9 @@ uv run ruff format --check .
 uv run mypy
 ```
 
-# SMTP env
+## SMTP configuration (password reset)
+
+Example values for a Resend account, plus the matching Vercel environment commands:
 
 ```bash
 SMTP_HOST=smtp.resend.com

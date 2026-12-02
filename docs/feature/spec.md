@@ -173,6 +173,22 @@ Implement the **Template Dashboard API** as a FastAPI service that conforms exac
 127. As an authenticated user, I want a wrong current password to be rejected (400), so that only the account holder can change it.
 128. As an authenticated user, I want changing my password to revoke all my other sessions, so that a leaked password locks out other devices.
 
+### Subsequent features
+
+These shipped after the baseline spec; their ADRs are authoritative.
+
+- **Google sign-in** (ADR-0009): `POST /auth/google` verifies a Google ID token
+  server-side and exchanges it for the application's own Access and Refresh tokens. A
+  verified email owned by an existing password User is refused (`409 email_taken`)
+  rather than linked.
+- **Password reset** (ADR-0008): `POST /auth/forgot-password` and
+  `POST /auth/reset-password` use an anti-enumeration `202`, a hashed single-use Reset
+  token valid for 30 minutes, and email delivery; a reset revokes every session.
+- **Self-service profile** (ADR-0007): `PATCH /users/me` lets a User change only their
+  own name. Email and Roles stay read-only.
+- **Many-Role membership** (ADR-0010): a User holds a non-empty Role set through the
+  `user_roles` join table; `PUT /users/{id}/roles` replaces the whole set.
+
 ### Cross-cutting
 
 129. As an API consumer, I want every error as an RFC 9457 problem detail (`type`, `title`, `status`, `detail`) with a stable `code` and a human-readable `message` alias, so that both machines and the web client can act on it.
@@ -268,9 +284,9 @@ never born done (reject status=done on create)
 
 - **What makes a good test**: assert only on external behavior — HTTP status, response headers (e.g. `x-total-count`; for export `Content-Type`, `Content-Disposition`, and the absence of `x-total-count`), the exported CSV bytes, and JSON body shape/values. Never assert on implementation details (queries, internal call order, table names).
 - **The single seam**: the HTTP boundary. Drive the ASGI app through `httpx`/Starlette's `TestClient`, backed by a real per-test SQLite database (not mocks), so persistence and auth paths run for real.
-- **Modules exercised (through the seam only)**: auth (register/login/refresh/logout), users (list/me/roles/delete), roles (list/get/create/update/delete/bulk update/bulk delete), tasks (list/get/create/update/delete/bulk/import/export), dashboard (summary), password.
+- **Modules exercised (through the seam only)**: auth (register/login/Google/refresh/logout/forgot-password/reset-password), users (list/me/profile update/roles/delete), roles (list/get/create/update/delete/bulk update/bulk delete), tasks (list/get/create/update/delete/bulk/import/export), dashboard (summary), password, and the SSE event stream.
 - **Prior art**: none yet (greenfield) — this spec establishes the pattern; later specs should follow it.
-- **Coverage emphasis**: authorization boundaries (non-administrator vs Administrator, own-vs-other task, role writes), System Role protection and per-id bulk failure reasons, the status machine (including `done`-on-create rejection and unblock return-to-prior), refresh rotation + reuse detection, last-Administrator guard, multi-valued task filters and date-time due dates, dashboard aggregation edge cases (zero-fill, overdue, assignee ties, Unassigned bucket), migration backfill, the RFC 9457 error shape + stable `code` set + `message` alias, and contract operation coverage.
+- **Coverage emphasis**: authorization boundaries (non-administrator vs Administrator, own-vs-other task, role writes), Role-set replacement and the non-empty/active-Role rules, System Role protection and per-id bulk failure reasons, the status machine (including `done`-on-create rejection and unblock return-to-prior), refresh rotation + reuse detection, last-Administrator guard, multi-valued task filters and date-time due dates, dashboard aggregation edge cases (zero-fill, overdue, assignee ties, Unassigned bucket), migration backfill, Google ID-token verification and the anti-enumeration password-reset flow, the RFC 9457 error shape + stable `code` set + `message` alias, and contract operation coverage.
 - **Import/export coverage emphasis**: administrator-only import and the Member `403`; any authenticated User may export, and unauthenticated export returns `401`; every reason token; create/update/invalid classification, preview counts, apply results, and agreement between preview and apply; a dry run writes nothing and publishes nothing while an apply writes, advances audit fields, and publishes `created`/`updated`; duplicate ids, unknown ids, Deleted ids, empty-versus-absent columns, and every empty-cell semantic; the status bypass and `previousStatus` derivation including a later normal unblock; the 5 MB raw-body limit (`400`) and the 5,000-row limit (`422`); export filters, multi-valued filters, due-date bounds, sort order, live-only results, assignee-email resolution, empty cells, CSV quoting for commas/quotes/newlines, no BOM, the final CRLF, header-only output, and the download headers; and an export → import round trip that proves the shared column set and status handling.
 
 ## Out of Scope
@@ -283,8 +299,6 @@ The following are deferred (tracked as separate GitHub issues, not part of this 
 - A full audit/change-history log, per-field diffs, or an audit trail beyond last-writer snapshots.
 - Audit columns on Sessions — Session keeps its own `createdAt`/`expiresAt`/`revokedAt`.
 - Settings module (user preferences, theme, language).
-- Password reset / forgot-password.
-- Profile management beyond `GET /users/me` (e.g. updating one's own name/email).
 - Account status / suspension ("soft-disable"), which is distinct from Deleted.
 - Search suggestions/autocomplete beyond the `q` substring filter.
 - Third-party integrations (payment, shipping, marketing).
