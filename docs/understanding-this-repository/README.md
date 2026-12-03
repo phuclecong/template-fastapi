@@ -1,8 +1,6 @@
 # Understanding this repository
 
-A short, self-paced course for a junior developer joining this FastAPI codebase. It
-takes you from "I can run it" to "I can place a change in the right layer and prove it
-with tests."
+A short, self-paced course for joining this FastAPI codebase. It takes you from "I can run it" to "I can place a change in the right layer and prove it with tests."
 
 There are **no quizzes and no questions**. Each lesson is a written walkthrough, a
 runnable exercise whose output you can observe, and one primary source to read next.
