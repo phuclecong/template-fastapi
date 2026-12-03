@@ -1,4 +1,4 @@
-# Template Fastify API
+# Template FastAPI
 
 [Understanding this repository](./docs/understanding-this-repository/README.md)
 
